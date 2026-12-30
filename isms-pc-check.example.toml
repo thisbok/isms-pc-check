@@ -38,5 +38,8 @@ check_default_shares  = true # PC-07 Windows 기본 공유(C$, ADMIN$)까지 제
 # [software]
 # PC-17 에서 설치 여부를 확인할 키워드 (지정하면 기본 목록을 대체)
 # watch_keywords = ["KakaoTalk", "Telegram", "TeamViewer", "AnyDesk", "uTorrent"]
+# 기본 목록은 그대로 두고 추가/제외만 할 때 (관리자 앱의 '비인가 소프트웨어' 에서 편집 가능)
+# watch_add     = ["Dropbox"]
+# watch_exclude = ["KakaoTalk", "카카오톡"]
 # PC-19 에서 실행 중이면 취약으로 보는 Windows 서비스 이름 (지정하면 기본 목록을 대체)
 # unnecessary_services = ["RemoteRegistry", "upnphost", "simptcp"]

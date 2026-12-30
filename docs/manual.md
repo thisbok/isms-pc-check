@@ -92,6 +92,7 @@ isms-admin report --s3               # S3 에 보관된 결과로 바로 보고�
 2. **배포**: 공개키(`age1pq…` 로 시작하는 약 2,000자)를 클라이언트에 넣습니다. 공개키는 암호화만 할 수 있어 배포해도 안전합니다.
    - 권장: 빌드할 때 내장 → [배포본 빌드](#배포본-빌드-ci)
    - 또는 설정 파일 `[encryption] recipient = "age1pq…"`
+   - 또는 관리자 앱의 `판정 기준 파일 내보내기` 로 받은 파일(공개키 포함)을 클라이언트의 `판정 기준 파일 불러오기` 로 적용
 3. **임직원**: 평소대로 진단·저장하면 `PC_Result_….json.age` 로 저장됩니다. 본인도 내용을 다시 열 수 없습니다.
 4. **관리자**: 가져오기·목록·보고서·S3 보관이 `.json` 과 `.json.age` 를 모두 처리합니다.
    결과 폴더와 S3 에는 **암호화된 그대로** 보관하고, 조회·보고서 생성 때만 메모리에서 복호화합니다.
@@ -107,6 +108,36 @@ isms-admin report --s3               # S3 에 보관된 결과로 바로 보고�
 
 `isms-pc-check.example.toml` 을 `isms-pc-check.toml` 로 복사해 실행 파일과 같은 폴더에 둡니다.
 판정 기준(패스워드 사용 기간, 화면 잠금 시간 등)과 감시 소프트웨어 키워드도 여기서 조정합니다.
+
+### 판정 방식: 클라이언트는 조회, 관리자가 판정
+
+- 클라이언트는 판정에 필요한 설정값을 **조회한 그대로**(`facts`) 결과 파일에 실어 제출합니다.
+- 관리자 앱(과 콘솔판 `isms-admin report` / `list`)이 그 조회값을 **현재 판정 기준**으로 판정해 화면과 보고서를 만듭니다.
+- 그래서 기준이나 비인가 목록을 바꾸면 이미 가져온 결과에도 바로 반영되고, 클라이언트를 다시 전달할 필요가 없습니다.
+- 패치 경과 일수·OS 지원 종료일은 판정 시점이 아니라 **진단 일시** 기준으로 계산하므로 언제 판정해도 결과가 같습니다.
+- 저장된 결과 파일은 바꾸지 않습니다. 파일 안의 `items` 는 진단 당시 클라이언트가 판정한 참고값입니다.
+- 보고서(`report.html`) 머리에 판정에 쓴 기준이 기록됩니다.
+- 조회하지 않은 값이 필요한 새 점검 항목을 추가할 때는 클라이언트를 새로 전달해야 합니다.
+
+### 판정 기준과 비인가 소프트웨어 목록
+
+관리자 앱에서 편집하며 관리자 설정 파일(`isms-pc-check.toml`)에 바로 저장됩니다. 콘솔판은 같은 파일을 직접 고칩니다.
+
+- `판정 기준`: 패스워드 사용 기간·최소 길이, 계정 잠금, 화면 잠금, 보안패치 허용 일수, 최소 macOS 버전, 기본 공유 점검 여부 (`[policy]`)
+- `비인가 소프트웨어 (PC-17)`: 기본 목록(상용 메신저·P2P·원격제어)의 항목을 눌러 제외하거나 이름을 입력해 추가 (`[software] watch_add` / `watch_exclude`).
+  `watch_keywords` 를 직접 지정하면 기본 목록 자체가 그 값으로 바뀝니다.
+- PC별 결과의 상세에서 `설치된 프로그램` 을 펼치면 그 PC 의 전체 목록을 볼 수 있습니다.
+- Windows 의 불필요한 서비스 목록(`[software] unnecessary_services`)은 설정 파일에서 고칩니다. 클라이언트는 전체 서비스 상태를 제출합니다.
+
+### 임직원 화면의 기준 맞추기 (선택)
+
+임직원 화면의 판정과 조치 안내는 클라이언트가 가진 기준을 따릅니다. 최종 판정에는 영향이 없지만 화면까지 새 기준에 맞추려면:
+
+1. 관리자 앱 `판정 기준 파일` 의 `판정 기준 파일 내보내기` 로 파일을 받아 임직원에게 전달합니다 (`[s3]` 는 들어가지 않습니다).
+2. 임직원이 클라이언트의 `판정 기준 파일 불러오기` 로 그 파일을 고릅니다. 다음 진단부터 적용됩니다.
+
+불러온 파일은 클라이언트 앱 설정 폴더에 저장되고 배포본에 들어 있는 설정보다 우선합니다. 파일에 공개키가 없으면 배포본의 공개키를 그대로 씁니다.
+콘솔판 클라이언트는 `--config <경로>` 로 지정합니다.
 
 ### S3 보관 (관리자 전용, 선택)
 
@@ -182,11 +213,11 @@ SSO 등 임시 자격증명은 `AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_
 
 결과 값: `PASS`(양호) / `FAIL`(취약) / `MANUAL`(수동 확인) / `NA`(해당없음)
 
-## JSON 형식 (schema_version 1.0)
+## JSON 형식 (schema_version 2.0)
 
 ```json
 {
-  "schema_version": "1.0", "tool_version": "1.0.0",
+  "schema_version": "2.0", "tool_version": "1.0.0",
   "report_id": "20261230133642-HOSTNAME",
   "diagnosed_at": "2026-12-30T13:36:42+09:00",
   "subject": { "user_name": "홍길동", "email": "hong@example.com" },
@@ -196,10 +227,15 @@ SSO 등 임시 자격증명은 `AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_
   "summary": { "total": 24, "pass": 0, "fail": 0, "manual": 0, "na": 0, "score": 0.0 },
   "items": [ { "code": "PC-01", "category": "", "title": "", "isms_p": "", "kisa": "", "criteria": "",
                "result": "PASS", "result_label": "양호", "current": "", "remediation": "" } ],
+  "facts": { "installed_software": [], "...": "OS 별 조회값 원본" },
   "remediations": [ { "code": "PC-09", "title": "", "action": "", "applied_at": "",
                       "before": "FAIL", "after": "PASS", "before_current": "" } ]
 }
 ```
+
+- `facts`: 진단 시점에 조회한 값 원본. Windows 는 수집 스크립트(`src/checks/collect.ps1`)의 출력, macOS 는 명령 출력(`src/checks/macos.rs` 의 `Facts`)입니다.
+  관리자는 이 값을 현재 기준으로 판정합니다. 계정명·공유 폴더·서비스·설치 프로그램 목록이 들어 있으므로 결과 파일은 암호화해 다루세요.
+- `items`, `summary`: 진단 당시 클라이언트가 가진 기준으로 판정한 참고값.
 
 암호화된 파일(`.json.age`)은 위 JSON 을 그대로 age 형식으로 감싼 것입니다.
 
@@ -228,8 +264,8 @@ cd apps/admin/src-tauri  && npx @tauri-apps/cli@2 build    # 관리자용
 ISMS_RECIPIENT="age1pq…" ISMS_DEFAULT_CONFIG=./company.toml cargo build --release
 ```
 
-- 설정을 내장한 클라이언트는 PC 에 놓인 `isms-pc-check.toml` 을 읽지 않습니다 (임직원이 기준을 바꿔 진단할 수 없음).
-  콘솔판의 `--config <경로>` 를 명시한 경우만 예외입니다.
+- 설정을 내장한 콘솔판 클라이언트는 실행 파일 옆의 `isms-pc-check.toml` 을 읽지 않습니다 (`--config <경로>` 를 명시한 경우만 예외).
+  앱은 `판정 기준 파일 불러오기` 로 받은 파일을 우선합니다. 어느 쪽이든 최종 판정은 관리자가 조회값으로 다시 합니다.
 - 공개키만 내장하고 설정을 내장하지 않으면 기존처럼 설정 파일을 읽습니다.
 - GitHub Actions 워크플로 `.github/workflows/release.yml` 이 macOS(유니버설)와 Windows 배포본을 함께 만듭니다.
   1. 저장소 `Settings > Secrets and variables > Actions > Variables` 에 `ISMS_RECIPIENT` (필수), `ISMS_DEFAULT_CONFIG` (선택, toml **내용**) 등록

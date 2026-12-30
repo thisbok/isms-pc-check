@@ -2139,6 +2139,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]

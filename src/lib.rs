@@ -20,4 +20,4 @@ pub mod storage;
 pub mod util;
 
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const SCHEMA_VERSION: &str = "1.0";
+pub const SCHEMA_VERSION: &str = "2.0";

@@ -4,9 +4,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use isms_pc_check::collect::{self, ImportStats};
-use isms_pc_check::config::{Config, CONFIG_FILE};
+use isms_pc_check::config::{Config, Policy, CONFIG_FILE};
 use isms_pc_check::model::Report;
-use isms_pc_check::{crypto, report, storage};
+use isms_pc_check::{checks, crypto, report, storage};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
@@ -54,6 +54,13 @@ fn open_in_os(path: &Path) -> Result<(), String> {
     std::process::Command::new(program).arg(path).spawn().map(|_| ()).map_err(err)
 }
 
+/// 결과에 실린 조회값을 현재 판정 기준·비인가 목록으로 다시 판정해 보여 준다.
+/// 저장된 결과 파일은 바꾸지 않는다.
+fn rejudged(mut report: Report, cfg: &Config) -> Report {
+    checks::rejudge(&mut report, &cfg.policy, &cfg.software);
+    report
+}
+
 #[derive(Serialize)]
 struct Overview {
     results_dir: String,
@@ -77,7 +84,7 @@ fn overview(app: AppHandle, all: bool) -> Result<Overview, String> {
     let dir = results_dir(&app, &cfg)?;
     let id = key(&app)?;
     let (loaded, skipped) = storage::load_local_detailed(&dir, id.as_ref()).map_err(err)?;
-    let loaded: Vec<Report> = loaded.into_iter().map(|(_, r)| r).collect();
+    let loaded: Vec<Report> = loaded.into_iter().map(|(_, r)| rejudged(r, &cfg)).collect();
     let total_files = loaded.len();
     let cfg_path = config_path(&app)?;
     Ok(Overview {
@@ -135,14 +142,14 @@ struct ReportFiles {
 fn make_report(app: AppHandle, all: bool) -> Result<ReportFiles, String> {
     let cfg = load_config(&app)?;
     let dir = results_dir(&app, &cfg)?;
-    let loaded: Vec<Report> = storage::load_local(&dir, key(&app)?.as_ref()).map_err(err)?.into_iter().map(|(_, r)| r).collect();
+    let loaded: Vec<Report> = storage::load_local(&dir, key(&app)?.as_ref()).map_err(err)?.into_iter().map(|(_, r)| rejudged(r, &cfg)).collect();
     if loaded.is_empty() {
         return Err("진단 결과가 없습니다. 먼저 제출받은 결과를 가져오세요.".into());
     }
     let reports = if all { loaded } else { report::latest_per_device(loaded) };
     let out = dir.join("_report");
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-    let written = report::write_all(&reports, &out, &now).map_err(err)?;
+    let written = report::write_all(&reports, &out, &now, &report::basis(&cfg.policy, &cfg.software)).map_err(err)?;
     open_in_os(&written.html)?;
     Ok(ReportFiles { count: reports.len(), dir: out.display().to_string() })
 }
@@ -162,6 +169,121 @@ fn open_config_dir(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn generate_key(app: AppHandle) -> Result<String, String> {
     crypto::generate_key(&key_path(&app)?).map_err(err)
+}
+
+/// 비인가 소프트웨어(PC-17) 감시 목록: 기본 목록 + 추가 − 제외
+#[derive(Serialize)]
+struct SoftwarePolicy {
+    /// 기본 목록 (설정의 watch_keywords, 지정하지 않았으면 내장 기본값)
+    base: Vec<String>,
+    add: Vec<String>,
+    exclude: Vec<String>,
+}
+
+fn software_policy_of(cfg: &Config) -> SoftwarePolicy {
+    SoftwarePolicy {
+        base: cfg.software.watch_keywords.clone(),
+        add: cfg.software.watch_add.clone(),
+        exclude: cfg.software.watch_exclude.clone(),
+    }
+}
+
+/// 앞뒤 공백 제거, 빈 값·중복(대소문자 무시) 제거
+fn clean_keywords(list: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for k in list {
+        let k = k.trim();
+        if !k.is_empty() && !out.iter().any(|o| o.to_lowercase() == k.to_lowercase()) {
+            out.push(k.to_string());
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn software_policy(app: AppHandle) -> Result<SoftwarePolicy, String> {
+    Ok(software_policy_of(&load_config(&app)?))
+}
+
+/// 설정 파일의 한 구역([policy], [software])을 고친다. 파일의 다른 내용과 주석은 그대로 둔다.
+fn edit_config(app: &AppHandle, section: &str, edit: impl FnOnce(&mut dyn toml_edit::TableLike)) -> Result<(), String> {
+    use toml_edit::{DocumentMut, Item, Table};
+    let path = config_path(app)?;
+    let text = if path.is_file() { std::fs::read_to_string(&path).map_err(err)? } else { String::new() };
+    let mut doc: DocumentMut =
+        text.trim_start_matches('\u{feff}').parse().map_err(|e| format!("설정 파일 형식 오류: {}: {e}", path.display()))?;
+    let table = doc
+        .entry(section)
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| format!("설정 파일의 {section} 항목이 표(table) 형식이 아닙니다."))?;
+    edit(table);
+    std::fs::write(&path, doc.to_string()).map_err(err)
+}
+
+/// 추가/제외 목록을 설정 파일의 [software] 에 저장한다.
+#[tauri::command]
+fn save_software_policy(app: AppHandle, add: Vec<String>, exclude: Vec<String>) -> Result<SoftwarePolicy, String> {
+    use toml_edit::{value, Array};
+    edit_config(&app, "software", |section| {
+        for (name, list) in [("watch_add", clean_keywords(add)), ("watch_exclude", clean_keywords(exclude))] {
+            if list.is_empty() {
+                section.remove(name);
+            } else {
+                section.insert(name, value(Array::from_iter(list.iter().map(String::as_str))));
+            }
+        }
+    })?;
+    software_policy(app)
+}
+
+/// 판정 기준 (임계값)
+#[tauri::command]
+fn policy(app: AppHandle) -> Result<Policy, String> {
+    Ok(load_config(&app)?.policy)
+}
+
+/// 판정 기준을 설정 파일의 [policy] 에 저장한다. 취합한 결과는 이 기준으로 다시 판정된다.
+#[tauri::command]
+fn save_policy(app: AppHandle, policy: Policy) -> Result<Policy, String> {
+    use toml_edit::value;
+    let p = policy;
+    let numbers = [
+        ("max_password_age_days", p.max_password_age_days, 1, 3650),
+        ("min_password_length", p.min_password_length, 1, 64),
+        ("lockout_threshold", p.lockout_threshold, 1, 100),
+        ("screen_lock_seconds", p.screen_lock_seconds, 60, 86400),
+        ("patch_max_age_days", p.patch_max_age_days, 1, 3650),
+        ("min_macos_major", p.min_macos_major, 10, 99),
+    ];
+    if let Some((name, v, min, max)) = numbers.iter().find(|(_, v, min, max)| v < min || v > max) {
+        return Err(format!("{name} 값({v})이 범위({min}~{max})를 벗어났습니다."));
+    }
+    edit_config(&app, "policy", |section| {
+        for (name, v, _, _) in numbers {
+            section.insert(name, value(v));
+        }
+        section.insert("check_default_shares", value(p.check_default_shares));
+    })?;
+    self::policy(app)
+}
+
+/// 임직원 배포용 설정 파일 내보내기 (판정 기준 + 공개키, S3 정보 제외). 취소하면 None.
+/// 클라이언트의 '판정 기준 파일 불러오기' 로 적용하거나, ISMS_DEFAULT_CONFIG 로 내장해 클라이언트를 빌드한다.
+#[tauri::command]
+async fn export_client_config(app: AppHandle) -> Result<Option<String>, String> {
+    let cfg = load_config(&app)?;
+    let public_key = key(&app)?.as_ref().map(crypto::public_key);
+    let text = cfg.client_toml(public_key.as_deref()).map_err(err)?;
+    let Some(picked) = app.dialog().file().set_file_name(CONFIG_FILE).add_filter("설정", &["toml"]).blocking_save_file() else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(err)?;
+    if path == config_path(&app)? {
+        return Err("관리자 설정 파일과 같은 위치에는 내보낼 수 없습니다. 다른 폴더를 고르세요.".into());
+    }
+    std::fs::write(&path, text).map_err(err)?;
+    Ok(Some(path.display().to_string()))
 }
 
 /// push = 결과 폴더 → S3, pull = S3 → 결과 폴더
@@ -199,6 +321,11 @@ fn main() {
             open_results_dir,
             open_config_dir,
             generate_key,
+            software_policy,
+            save_software_policy,
+            policy,
+            save_policy,
+            export_client_config,
             s3_sync
         ])
         .run(tauri::generate_context!())

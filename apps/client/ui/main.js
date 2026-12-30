@@ -187,6 +187,13 @@ $('save').addEventListener('click', save);
 $('fixRun').addEventListener('click', askFix);
 $('fixGo').addEventListener('click', runFix);
 $('fixCancel').addEventListener('click', () => { $('fixConfirm').hidden = true; });
+$('importConfig').addEventListener('click', async () => {
+  try {
+    if (await invoke('import_config')) $('importMsg').textContent = '판정 기준을 불러왔습니다. 진단을 다시 실행하면 새 기준이 적용됩니다.';
+  } catch (e) {
+    $('importMsg').textContent = '불러오지 못했습니다: ' + e;
+  }
+});
 $('reveal').addEventListener('click', () => invoke('reveal_saved').catch((e) => showError(String(e))));
 for (const id of ['name', 'email']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
 $('name').focus();

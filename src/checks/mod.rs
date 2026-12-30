@@ -4,7 +4,7 @@
 //! 서로 다른 OS 의 결과를 하나의 표로 취합할 수 있다.
 
 use crate::config::{Policy, Software};
-use crate::model::{CheckItem, Device, Verdict};
+use crate::model::{CheckItem, Device, Report, Summary, Verdict};
 
 pub mod macos;
 pub mod windows;
@@ -13,6 +13,9 @@ pub mod windows;
 pub struct Diagnosis {
     pub device: Device,
     pub items: Vec<CheckItem>,
+    /// 조회값 원본. 결과 파일에 실어 관리자가 취합할 때 다시 판정한다 (화면으로는 보내지 않는다).
+    #[serde(skip)]
+    pub facts: serde_json::Value,
 }
 
 /// 현재 OS 에 맞는 진단을 수행한다 (조회 전용).
@@ -126,4 +129,103 @@ pub(crate) fn match_keywords<'a>(names: impl IntoIterator<Item = &'a str>, keywo
     hits.sort();
     hits.dedup();
     hits
+}
+
+const SOFTWARE_FIX: &str = "사내 허용 소프트웨어 여부 확인 후 비인가 소프트웨어 삭제 (업무상 필요 시 예외 승인)";
+
+/// PC-17 판정: 설치된 프로그램 이름 중 감시 목록에 걸리는 것이 있는지
+fn software_verdict(names: &[String], sw: &Software) -> (Verdict, String) {
+    let hits = match_keywords(names.iter().map(String::as_str), &sw.effective_keywords());
+    if hits.is_empty() {
+        (Verdict::Pass, "감시 대상 소프트웨어 미발견".into())
+    } else {
+        (Verdict::Manual, format!("설치 확인된 소프트웨어:\n{}", hits.join("\n")))
+    }
+}
+
+pub(crate) fn software_item(p: &Policy, names: &[String], sw: &Software) -> CheckItem {
+    let (verdict, current) = software_verdict(names, sw);
+    item(p, "PC-17", verdict, current, SOFTWARE_FIX)
+}
+
+/// 조회값을 판정한다 (시스템을 조회하지 않는다). 지원하지 않는 OS 면 None.
+/// `today` 는 패치 경과 일수·지원 종료일 계산의 기준일이다.
+pub fn evaluate(os_family: &str, facts: &serde_json::Value, policy: &Policy, software: &Software, today: chrono::NaiveDate) -> Option<Vec<CheckItem>> {
+    match os_family {
+        "windows" => Some(windows::evaluate_items(facts, policy, software, today)),
+        "macos" => {
+            let facts: macos::Facts = serde_json::from_value(facts.clone()).unwrap_or_default();
+            Some(macos::evaluate(&facts, policy, software))
+        }
+        _ => None,
+    }
+}
+
+/// 관리자용: 결과에 실린 조회값을 **현재** 판정 기준으로 다시 판정해 `items` 와 `summary` 를 바꾼다.
+/// 기준일은 진단 일시이므로 언제 다시 판정해도 결과가 같다.
+pub fn rejudge(report: &mut Report, policy: &Policy, software: &Software) {
+    let today = report
+        .diagnosed_at
+        .get(..10)
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+    if let Some(items) = evaluate(&report.device.os_family, &report.facts, policy, software, today) {
+        report.items = items;
+        report.summary = Summary::from_items(&report.items);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn result(r: &Report, code: &str) -> Verdict {
+        r.items.iter().find(|i| i.code == code).unwrap().result
+    }
+
+    #[test]
+    fn rejudge_applies_current_policy_and_list() {
+        let facts = json!({
+            "os_version": "27.2",
+            "screensaver_idle": "600",
+            "pmset_custom": "displaysleep 10",
+            "screen_lock_status": "screenLock delay is immediate",
+            "installed_software": ["Dropbox", "KakaoTalk"]
+        });
+        let device = Device { os_family: "macos".into(), ..Device::default() };
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let items = evaluate("macos", &facts, &Policy::default(), &Software::default(), today).unwrap();
+        let mut r = Report::build("a", "a@example.com", "", Diagnosis { device, items, facts });
+        assert_eq!((result(&r, "PC-06"), result(&r, "PC-17")), (Verdict::Pass, Verdict::Manual));
+
+        // 화면 잠금 기준을 5분으로 강화, KakaoTalk 은 허용
+        let policy = Policy { screen_lock_seconds: 300, ..Policy::default() };
+        let mut sw = Software::default();
+        sw.watch_exclude = vec!["KakaoTalk".into()];
+        rejudge(&mut r, &policy, &sw);
+        assert_eq!((result(&r, "PC-06"), result(&r, "PC-17")), (Verdict::Fail, Verdict::Pass));
+        assert_eq!(r.summary.total, 24);
+
+        // Dropbox 추가 → 수동 확인
+        sw.watch_add = vec!["dropbox".into()];
+        rejudge(&mut r, &policy, &sw);
+        let pc17 = r.items.iter().find(|i| i.code == "PC-17").unwrap();
+        assert_eq!(pc17.result, Verdict::Manual);
+        assert!(pc17.current.contains("Dropbox") && !pc17.current.contains("KakaoTalk"));
+    }
+
+    #[test]
+    fn rejudge_uses_diagnosis_date() {
+        // 2026-06-01 패치, 진단일 2026-06-10 → 60일 이내. 나중에 다시 판정해도 같아야 한다
+        let facts = json!({"updates": {"last_hotfix_date": "2026-06-01"}});
+        let device = Device { os_family: "windows".into(), ..Device::default() };
+        let mut r = Report::build("a", "a@example.com", "", Diagnosis { device, items: vec![], facts });
+        r.diagnosed_at = "2026-06-10T09:00:00+09:00".into();
+        rejudge(&mut r, &Policy::default(), &Software::default());
+        let at_diagnosis = r.items.iter().find(|i| i.code == "PC-11").unwrap().current.clone();
+        r.diagnosed_at = "2026-12-30T09:00:00+09:00".into();
+        rejudge(&mut r, &Policy::default(), &Software::default());
+        assert_ne!(at_diagnosis, r.items.iter().find(|i| i.code == "PC-11").unwrap().current);
+    }
 }

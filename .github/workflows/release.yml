@@ -102,9 +102,8 @@ jobs:
       - name: 앱 빌드
         run: |
           if [ "$RUNNER_OS" = macOS ]; then ARGS="--bundles app,dmg --target universal-apple-darwin"; else ARGS="--bundles nsis"; fi
-          for app in client admin; do
-            (cd apps/$app/src-tauri && npx --yes @tauri-apps/cli@2 build $ARGS)
-          done
+          (cd apps/client/src-tauri && npx --yes @tauri-apps/cli@2 build $ARGS)
+          (cd apps/admin/src-tauri && npx --yes @tauri-apps/cli@2 build $ARGS)
           find target -path '*release/bundle/*' \( -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
           ls -la out
 

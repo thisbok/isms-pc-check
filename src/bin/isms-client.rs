@@ -107,7 +107,8 @@ fn run(args: &Args) -> Result<()> {
     };
 
     let ip = device.ip_address.clone();
-    let mut report = Report::build(&name, &email, &ip, device, diag.items);
+    let diag = checks::Diagnosis { device, ..diag };
+    let mut report = Report::build(&name, &email, &ip, diag);
     report.remediations = remediations;
     print_result(&report);
 
