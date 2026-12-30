@@ -124,7 +124,7 @@ async fn save(app: AppHandle, state: State<'_, AppState>, name: String, email: S
         return Err("IP 형식이 올바르지 않습니다. (예: 192.168.0.10)".into());
     }
     let diag = state.diagnosis.lock().unwrap().clone().ok_or("먼저 진단을 실행해 주세요.")?;
-    let mut report = Report::build(&name, &email, &ip, diag.device, diag.items);
+    let mut report = Report::build(&name, &email, &ip, diag);
     report.remediations = state.remediations.lock().unwrap().clone();
     // 공개키가 설정돼 있으면 암호화해서 저장한다
     let recipient = load_config(&app)?.recipient().map_err(|e| format!("{e:#}"))?;

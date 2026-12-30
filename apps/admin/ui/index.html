@@ -50,6 +50,32 @@
     <div class="note">행을 클릭하면 항목별 현황과 조치 방법이 펼쳐집니다.</div>
   </section>
 
+  <h2>비인가 소프트웨어 (PC-17)</h2>
+  <div class="card flush">
+    <h3 class="first">기본 목록 <span class="sub">누르면 감시 대상에서 제외 / 다시 누르면 복원</span></h3>
+    <div class="chips" id="swBase"></div>
+    <h3>추가한 프로그램 <span class="sub">누르면 삭제</span></h3>
+    <div class="chips" id="swAdd"></div>
+    <form class="toolbar" id="swForm">
+      <input id="swInput" class="search" type="text" placeholder="추가할 프로그램 이름 (예: Dropbox)" autocomplete="off">
+      <button type="submit">추가</button>
+    </form>
+    <div class="note">이름은 대소문자 구분 없이 부분 일치로 찾습니다 (4글자 이하 영문은 단어 단위). 변경 내용은 바로 저장됩니다.</div>
+    <div class="note">판정은 이 앱이 합니다. 목록을 바꾸면 이미 가져온 결과를 포함해 PC-17 판정에 바로 반영되며, 클라이언트를 다시 전달할 필요가 없습니다.</div>
+  </div>
+
+  <h2>클라이언트 배포</h2>
+  <div class="card flush">
+    <div class="toolbar first">
+      <button id="buildClient" class="primary">클라이언트 앱 만들기</button>
+      <button id="buildClientPick">기본 클라이언트를 골라서 만들기</button>
+      <span class="spacer"></span>
+      <button id="exportConfig">설정 파일만 내보내기</button>
+    </div>
+    <div class="note">현재 판정 기준, 위 비인가 소프트웨어 목록, 암호화 공개키를 넣은 임직원용 클라이언트를 이 PC 에 만듭니다. 만들어진 파일을 임직원에게 직접 전달하세요.</div>
+    <div class="note">판정 기준(패스워드 기간 등)을 바꾸면 다시 만들어 전달해야 합니다. 비인가 소프트웨어 목록은 취합할 때 이 앱에서 판정하므로 다시 전달하지 않아도 됩니다 (임직원 화면의 PC-17 은 만들 당시 목록 기준의 참고용). macOS 앱은 Mac 에서만, Windows 실행 파일(.exe)은 어느 쪽에서나 만들 수 있습니다.</div>
+  </div>
+
   <h2>설정</h2>
   <div class="card flush">
     <dl class="info selectable" id="settings"></dl>

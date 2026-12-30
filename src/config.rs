@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "isms-pc-check.toml";
@@ -14,7 +14,7 @@ pub struct Config {
     pub encryption: Encryption,
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Encryption {
     /// 결과 파일을 암호화할 공개키 (age1pq...). 관리자가 만든 키의 공개키를 넣는다.
@@ -78,7 +78,7 @@ impl Default for S3 {
 }
 
 /// 판정 기준 (사내 정책에 맞게 조정)
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct Policy {
     pub max_password_age_days: i64,
@@ -107,11 +107,16 @@ impl Default for Policy {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct Software {
-    /// 설치 여부를 확인할 비인가 소프트웨어 키워드 (대소문자 무시, 부분 일치)
+    /// 설치 여부를 확인할 비인가 소프트웨어 키워드 (대소문자 무시, 부분 일치).
+    /// 지정하면 기본 목록을 통째로 대체한다. 기본 목록을 유지한 채 조정하려면 아래 두 항목을 쓴다.
     pub watch_keywords: Vec<String>,
+    /// 기본 목록에 더할 키워드
+    pub watch_add: Vec<String>,
+    /// 기본 목록에서 뺄 키워드 (대소문자 무시, 키워드 전체 일치)
+    pub watch_exclude: Vec<String>,
     /// 실행 중이면 취약으로 보는 Windows 서비스 이름 (KISA PC-05).
     /// 가이드 목록 중 최신 Windows 동작에 필수인 서비스(DHCP Client, DNS Client,
     /// Cryptographic Services, Automatic Updates, Print Spooler 등)는 기본 목록에서 제외했다.
@@ -135,8 +140,29 @@ impl Default for Software {
         ];
         Software {
             watch_keywords: list.iter().map(|s| s.to_string()).collect(),
+            watch_add: Vec::new(),
+            watch_exclude: Vec::new(),
             unnecessary_services: services.iter().map(|s| s.to_string()).collect(),
         }
+    }
+}
+
+impl Software {
+    /// 실제 점검에 쓰는 키워드: (watch_keywords + watch_add) - watch_exclude
+    pub fn effective_keywords(&self) -> Vec<String> {
+        let excluded: Vec<String> = self.watch_exclude.iter().map(|k| k.trim().to_lowercase()).collect();
+        let mut seen: Vec<String> = Vec::new();
+        let mut out = Vec::new();
+        for k in self.watch_keywords.iter().chain(&self.watch_add) {
+            let k = k.trim();
+            let low = k.to_lowercase();
+            if k.is_empty() || excluded.contains(&low) || seen.contains(&low) {
+                continue;
+            }
+            seen.push(low);
+            out.push(k.to_string());
+        }
+        out
     }
 }
 
@@ -152,12 +178,17 @@ pub fn exe_dir() -> PathBuf {
 pub const EMBEDDED: &str = include_str!(concat!(env!("OUT_DIR"), "/default-config.toml"));
 
 impl Config {
-    /// 내장 설정이 있으면 그것을 돌려준다.
+    /// 실행 파일에 들어 있는 설정이 있으면 그것을 돌려준다.
+    /// 빌드할 때 내장한 설정이 먼저이고, 없으면 관리자 앱이 심은 설정(`stamp`)을 쓴다.
     pub fn embedded() -> Result<Option<Config>> {
-        if EMBEDDED.trim().is_empty() {
+        let (text, what) = if !EMBEDDED.trim().is_empty() {
+            (EMBEDDED.to_string(), "내장 설정 형식 오류")
+        } else if let Some(text) = crate::stamp::read() {
+            (text, "배포본에 들어 있는 설정 형식 오류")
+        } else {
             return Ok(None);
-        }
-        toml::from_str(EMBEDDED.trim_start_matches('\u{feff}')).map(Some).context("내장 설정 형식 오류")
+        };
+        toml::from_str(text.trim_start_matches('\u{feff}')).map(Some).context(what)
     }
 
     /// 클라이언트용 로드. 우선순위: 지정 경로 → 내장 설정 → 실행 파일 폴더 → 현재 폴더 → 기본값.
@@ -192,6 +223,24 @@ impl Config {
         }
     }
 
+    /// 임직원 배포용 설정(toml). 판정 기준과 공개키만 담고 [s3]·[output] 은 넣지 않는다.
+    /// 설정에 공개키가 없으면 `fallback_recipient` (관리자 키의 공개키)를 넣는다.
+    pub fn client_toml(&self, fallback_recipient: Option<&str>) -> Result<String> {
+        #[derive(Serialize)]
+        struct ClientConfig<'a> {
+            encryption: Encryption,
+            policy: &'a Policy,
+            software: &'a Software,
+        }
+        let mut encryption = self.encryption.clone();
+        if encryption.recipient.trim().is_empty() {
+            encryption.recipient = fallback_recipient.unwrap_or("").to_string();
+        }
+        let body = toml::to_string(&ClientConfig { encryption, policy: &self.policy, software: &self.software })
+            .context("배포용 설정을 만들 수 없습니다")?;
+        Ok(format!("# ISMS-P PC 보안 진단: 임직원 배포용 설정 (관리자 앱에서 내보냄)\n{body}"))
+    }
+
     /// 결과 저장 폴더의 절대 경로
     pub fn output_dir(&self, override_dir: Option<&Path>) -> PathBuf {
         let dir = override_dir.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(&self.output.dir));
@@ -208,6 +257,29 @@ impl Config {
 #[cfg(test)]
 mod tests {
     /// 배포 빌드(ISMS_DEFAULT_CONFIG 지정)에서 내장 설정이 깨져 있으면 여기서 잡는다.
+    #[test]
+    fn keywords_add_and_exclude() {
+        let mut sw = super::Software::default();
+        sw.watch_add = vec!["Dropbox".into(), "telegram".into(), " ".into()];
+        sw.watch_exclude = vec!["kakaotalk".into(), "카카오톡".into()];
+        let kws = sw.effective_keywords();
+        assert!(kws.contains(&"Dropbox".to_string()));
+        assert!(!kws.iter().any(|k| k.eq_ignore_ascii_case("kakaotalk") || k == "카카오톡"));
+        assert_eq!(kws.iter().filter(|k| k.eq_ignore_ascii_case("telegram")).count(), 1);
+    }
+
+    #[test]
+    fn client_toml_roundtrips_without_s3() {
+        let mut cfg = super::Config::default();
+        cfg.s3.secret_access_key = "secret".into();
+        cfg.software.watch_add = vec!["Dropbox".into()];
+        let text = cfg.client_toml(Some("age1pqtest")).unwrap();
+        assert!(!text.contains("secret") && !text.contains("[s3]"));
+        let back: super::Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.encryption.recipient, "age1pqtest");
+        assert_eq!(back.software.watch_add, vec!["Dropbox".to_string()]);
+    }
+
     #[test]
     fn embedded_config_parses() {
         super::Config::embedded().unwrap();

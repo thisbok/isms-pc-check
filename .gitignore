@@ -14,3 +14,6 @@ isms-pc-check.toml
 # 암호화 개인키와 실제 설정은 커밋하지 않습니다
 isms-admin.key
 *.key
+# 관리자 앱에 함께 넣는 기본 클라이언트 (빌드 산출물)
+/apps/admin/src-tauri/client-templates/*
+!/apps/admin/src-tauri/client-templates/README.txt

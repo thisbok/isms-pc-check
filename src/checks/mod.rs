@@ -4,7 +4,7 @@
 //! 서로 다른 OS 의 결과를 하나의 표로 취합할 수 있다.
 
 use crate::config::{Policy, Software};
-use crate::model::{CheckItem, Device, Verdict};
+use crate::model::{CheckItem, Device, Report, Summary, Verdict};
 
 pub mod macos;
 pub mod windows;
@@ -13,6 +13,8 @@ pub mod windows;
 pub struct Diagnosis {
     pub device: Device,
     pub items: Vec<CheckItem>,
+    /// 설치된 프로그램 이름 전체. 결과 파일에 실어 관리자가 취합할 때 다시 판정한다.
+    pub installed_software: Vec<String>,
 }
 
 /// 현재 OS 에 맞는 진단을 수행한다 (조회 전용).
@@ -68,7 +70,7 @@ fn spec(code: &str, p: &Policy) -> (&'static str, &'static str, &'static str, &'
         "PC-16" => ("계정관리", "관리자 권한 계정 현황", "2.5.5", "-",
             "관리자 권한이 업무상 필요한 계정에만 부여된 경우 양호 (수동 확인)".into()),
         "PC-17" => ("단말보안", "비인가 소프트웨어 설치 현황", "2.10.6", "PC-06",
-            "비인가 소프트웨어(상용 메신저·P2P·원격제어 등)가 설치되어 있지 않은 경우 양호".into()),
+            "비인가 소프트웨어(상용 메신저·P2P·원격제어 등)가 설치되어 있지 않은 경우 양호 (최종 판정은 보안 담당자가 취합 시 최신 목록으로 수행)".into()),
         "PC-18" => ("계정관리", "복구 콘솔 자동 로그온 금지", "2.5.4", "PC-03",
             "'복구 콘솔: 자동 관리 로그온 허용' 이 '사용 안 함' 으로 설정된 경우 양호".into()),
         "PC-19" => ("서비스관리", "불필요한 서비스 제거", "2.10.6", "PC-05",
@@ -126,4 +128,66 @@ pub(crate) fn match_keywords<'a>(names: impl IntoIterator<Item = &'a str>, keywo
     hits.sort();
     hits.dedup();
     hits
+}
+
+const SOFTWARE_FIX: &str = "사내 허용 소프트웨어 여부 확인 후 비인가 소프트웨어 삭제 (업무상 필요 시 예외 승인)";
+
+/// PC-17 판정: 설치된 프로그램 이름 중 감시 목록에 걸리는 것이 있는지
+fn software_verdict(names: &[String], sw: &Software) -> (Verdict, String) {
+    let hits = match_keywords(names.iter().map(String::as_str), &sw.effective_keywords());
+    if hits.is_empty() {
+        (Verdict::Pass, "감시 대상 소프트웨어 미발견".into())
+    } else {
+        (Verdict::Manual, format!("설치 확인된 소프트웨어:\n{}", hits.join("\n")))
+    }
+}
+
+pub(crate) fn software_item(p: &Policy, names: &[String], sw: &Software) -> CheckItem {
+    let (verdict, current) = software_verdict(names, sw);
+    item(p, "PC-17", verdict, current, SOFTWARE_FIX)
+}
+
+/// 관리자용: 결과에 실린 설치 프로그램 목록을 **현재** 감시 목록으로 다시 판정한다 (PC-17).
+/// 판정이 바뀌면 true.
+pub fn rejudge_software(report: &mut Report, sw: &Software) -> bool {
+    let (verdict, current) = software_verdict(&report.installed_software, sw);
+    let Some(it) = report.items.iter_mut().find(|i| i.code == "PC-17") else { return false };
+    let changed = it.result != verdict || it.current != current;
+    it.result = verdict;
+    it.result_label = verdict.label().into();
+    it.current = current;
+    it.remediation = if verdict == Verdict::Pass { String::new() } else { SOFTWARE_FIX.into() };
+    report.summary = Summary::from_items(&report.items);
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejudge_uses_current_list() {
+        let p = Policy::default();
+        let names = vec!["Dropbox".to_string(), "KakaoTalk".to_string()];
+        let diagnosis = Diagnosis {
+            device: Device::default(),
+            items: vec![software_item(&p, &names, &Software::default())],
+            installed_software: names,
+        };
+        let mut r = Report::build("a", "a@example.com", "", diagnosis);
+        assert_eq!(r.items[0].result, Verdict::Manual);
+
+        // KakaoTalk 제외 → 양호
+        let mut sw = Software::default();
+        sw.watch_exclude = vec!["KakaoTalk".into()];
+        assert!(rejudge_software(&mut r, &sw));
+        assert_eq!((r.items[0].result, r.summary.pass, r.summary.manual), (Verdict::Pass, 1, 0));
+        assert!(r.items[0].remediation.is_empty());
+
+        // Dropbox 추가 → 다시 수동 확인
+        sw.watch_add = vec!["dropbox".into()];
+        assert!(rejudge_software(&mut r, &sw));
+        assert_eq!(r.items[0].result, Verdict::Manual);
+        assert!(r.items[0].current.contains("Dropbox") && !r.items[0].current.contains("KakaoTalk"));
+    }
 }

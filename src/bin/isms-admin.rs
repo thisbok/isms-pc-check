@@ -98,7 +98,7 @@ fn dispatch(cfg: &Config, cmd: Cmd) -> Result<()> {
         Cmd::Pull { to } => pull(cfg, &cfg.output_dir(to.as_deref())).map(|_| ()),
         Cmd::Push { from } => push(cfg, &cfg.output_dir(from.as_deref())),
         Cmd::Report { from, s3, out, all } => make_report(cfg, &cfg.output_dir(from.as_deref()), s3, out, all),
-        Cmd::List { from } => list(&cfg.output_dir(from.as_deref())),
+        Cmd::List { from } => list(cfg, &cfg.output_dir(from.as_deref())),
     }
 }
 
@@ -122,7 +122,7 @@ fn menu(cfg: &Config) -> Result<()> {
                 let p = clean_path(&util::prompt("  가져올 파일 또는 폴더 경로 (창에 끌어다 놓아도 됩니다)", None));
                 if p.is_empty() { Ok(()) } else { import(&[PathBuf::from(p)], &dir) }
             }
-            "2" => list(&dir),
+            "2" => list(cfg, &dir),
             "3" => make_report(cfg, &dir, false, None, false),
             "4" => push(cfg, &dir),
             "5" => pull(cfg, &dir).map(|_| ()),
@@ -213,7 +213,11 @@ fn load(cfg: &Config, dir: &Path, from_s3: bool) -> Result<Vec<Report>> {
 }
 
 fn make_report(cfg: &Config, dir: &Path, from_s3: bool, out: Option<PathBuf>, all: bool) -> Result<()> {
-    let reports = load(cfg, dir, from_s3)?;
+    let mut reports = load(cfg, dir, from_s3)?;
+    // 비인가 소프트웨어(PC-17)는 현재 감시 목록으로 다시 판정한다
+    for r in &mut reports {
+        isms_pc_check::checks::rejudge_software(r, &cfg.software);
+    }
     if reports.is_empty() {
         bail!("진단 결과(JSON)가 없습니다. 먼저 제출받은 결과를 가져오세요 (isms-admin import <파일/폴더>).");
     }
@@ -230,11 +234,14 @@ fn make_report(cfg: &Config, dir: &Path, from_s3: bool, out: Option<PathBuf>, al
     Ok(())
 }
 
-fn list(dir: &Path) -> Result<()> {
+fn list(cfg: &Config, dir: &Path) -> Result<()> {
     if !dir.is_dir() {
         bail!("결과 폴더가 없습니다: {}", dir.display());
     }
-    let reports = storage::load_local(dir, key()?.as_ref())?;
+    let mut reports = storage::load_local(dir, key()?.as_ref())?;
+    for (_, r) in &mut reports {
+        isms_pc_check::checks::rejudge_software(r, &cfg.software);
+    }
     println!("{:<20} {:<10} {:<28} {:<18} {:<16} {:>4} {:>4} {:>4}", "진단일시", "사용자", "이메일", "호스트명", "IP", "양호", "취약", "수동");
     for (_, r) in &reports {
         println!(

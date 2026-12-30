@@ -1,10 +1,9 @@
 # ISMS-P PC check - Windows fact collector (READ ONLY, changes no settings)
 # Emits a single JSON object on stdout. Keep this file ASCII-only.
-# $kw (watch keyword array) and $svcNames (service name array) are prepended by the caller.
+# $svcNames (service name array) is prepended by the caller.
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-if ($null -eq $kw) { $kw = @() }
 if ($null -eq $svcNames) { $svcNames = @() }
 
 $f = [ordered]@{}
@@ -283,7 +282,7 @@ try {
 $f.admins = @($admins)
 $f.login_user_short = "$shortUser"
 
-# --- watched software ------------------------------------------------------------------
+# --- installed software (judged on the Rust side and again by the admin) ----------------
 $names = @()
 foreach ($path in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
                   'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -291,12 +290,6 @@ foreach ($path in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
     $names += @(Get-ItemProperty $path | Where-Object { $_.DisplayName } | ForEach-Object { "$($_.DisplayName)" })
 }
 $names += @(Get-AppxPackage | ForEach-Object { "$($_.Name)" })
-$hits = @()
-foreach ($n in $names) {
-    foreach ($k in $kw) {
-        if ($k -and $n.ToLower().Contains($k.ToLower())) { $hits += $n; break }
-    }
-}
-$f.software_candidates = @($hits | Sort-Object -Unique)
+$f.installed_software = @($names | Sort-Object -Unique)
 
 $f | ConvertTo-Json -Depth 6 -Compress

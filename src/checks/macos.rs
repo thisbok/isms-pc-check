@@ -1,7 +1,7 @@
 //! macOS 진단 (조회 전용). 일반 사용자 권한으로 실행해도 전 항목이 동작한다.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-use super::{item, match_keywords, Diagnosis};
+use super::{item, software_item, Diagnosis};
 use crate::config::{Policy, Software};
 use crate::model::{Device, Verdict};
 use crate::util::{first_int, primary_ip, run, run_out};
@@ -207,13 +207,7 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     ));
 
     // ---- PC-17 : 비인가 소프트웨어 --------------------------------------
-    let hits = match_keywords(apps.iter().map(String::as_str), &sw.watch_keywords);
-    items.push(if hits.is_empty() {
-        item(p, "PC-17", Verdict::Pass, "감시 대상 소프트웨어 미발견", "")
-    } else {
-        item(p, "PC-17", Verdict::Manual, format!("설치 확인된 소프트웨어:\n{}", hits.join("\n")),
-            "사내 허용 소프트웨어 여부 확인 후 비인가 소프트웨어 삭제 (업무상 필요 시 예외 승인)")
-    });
+    items.push(software_item(p, &apps, sw));
 
     // ---- PC-18 ~ 23 : Windows 전용 항목 (KISA PC-03, 05, 07, 08, 09, 18) ----
     for (code, why) in [
@@ -229,7 +223,7 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     // ---- PC-24 : 백신 실시간 감시 ---------------------------------------
     items.push(av_realtime);
 
-    Diagnosis { device, items }
+    Diagnosis { device, items, installed_software: apps }
 }
 
 fn on_off(b: bool) -> &'static str {

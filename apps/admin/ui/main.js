@@ -37,6 +37,9 @@ async function refresh() {
   }
 }
 
+// 공개키는 길어서 앞뒤만 보여 준다. 전체 값은 '공개키 복사' 버튼으로 가져간다.
+const shortKey = (k) => (k.length > 24 ? `${k.slice(0, 12)}…${k.slice(-8)}` : k);
+
 function render() {
   const reports = data.reports;
   $('meta').textContent = `결과 폴더: ${data.results_dir} · 보관 파일 ${data.total_files}건`;
@@ -48,7 +51,7 @@ function render() {
   const settings = [
     ['설정 파일', data.config_exists ? data.config_path : `${data.config_path} (없음 — 기본값 사용)`],
     ['S3 보관 위치', data.s3_location || '설정 안 됨'],
-    ['암호화 공개키', data.public_key || '키 없음 (암호화된 결과를 열 수 없습니다)'],
+    ['암호화 공개키', data.public_key ? shortKey(data.public_key) : '키 없음 (암호화된 결과를 열 수 없습니다)'],
     ['개인키 파일', data.public_key ? data.key_path : '-'],
   ];
   $('keygen').hidden = !!data.public_key;
@@ -126,8 +129,10 @@ function detail(r) {
   ];
   const fixes = r.remediations || [];
   if (fixes.length) info.push(['조치 이력', fixes.map((f) => `${f.code} ${LABEL[f.before] || f.before}→${LABEL[f.after] || f.after}`).join(', ')]);
+  const installed = r.installed_software;
   return h('div', null,
     h('dl', { class: 'info' }, ...info.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
+    h('details', { class: 'installed' }, h('summary', null, `설치된 프로그램 ${installed.length}개`), h('pre', null, installed.join('\n'))),
     h('div', { class: 'wrap gap-top' }, h('table', null,
       h('thead', null, h('tr', null, h('th', null, '코드'), h('th', null, '점검 항목'), h('th', null, '결과'), h('th', null, '현황 / 조치 방법'))),
       h('tbody', null, ...r.items.map((it) => h('tr', null,
@@ -164,14 +169,70 @@ for (const [id, direction, label] of [['s3push', 'push', 'S3 에 보관하는 �
   }));
 }
 $('keygen').addEventListener('click', (e) => act(e.currentTarget, async () => {
-  const pub = await invoke('generate_key');
+  await invoke('generate_key');
   await refresh();
-  message(`암호화 키를 만들었습니다. 개인키 파일을 반드시 백업하세요.\n공개키: ${pub}`, 'ok');
+  message(`암호화 키를 만들었습니다. 개인키 파일을 반드시 백업하세요.\n공개키는 '공개키 복사' 버튼으로 복사할 수 있습니다.`, 'ok');
 }));
 $('copyKey').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(data.public_key); message('공개키를 복사했습니다.', 'ok'); }
   catch (e) { message('공개키: ' + data.public_key, 'info'); }
 });
+// ---- 비인가 소프트웨어 (PC-17) 감시 목록: 기본 목록 + 추가 − 제외 ----
+let sw = null;
+const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+function renderSoftware() {
+  const chip = (text, cls, title, onClick) => {
+    const b = h('button', { type: 'button', class: 'chip ' + cls, title }, text);
+    b.addEventListener('click', onClick);
+    return b;
+  };
+  $('swBase').replaceChildren(...sw.base.map((k) => {
+    const off = sw.exclude.some((x) => same(x, k));
+    return chip(k, off ? 'off' : '', off ? '제외됨 — 누르면 다시 감시' : '감시 중 — 누르면 제외', () =>
+      saveSoftware(sw.add, off ? sw.exclude.filter((x) => !same(x, k)) : [...sw.exclude, k]));
+  }));
+  $('swAdd').replaceChildren(...(sw.add.length
+    ? sw.add.map((k) => chip(k + ' ×', 'added', '누르면 삭제', () => saveSoftware(sw.add.filter((x) => !same(x, k)), sw.exclude)))
+    : [h('span', { class: 'sub' }, '없음')]));
+}
+
+async function saveSoftware(add, exclude) {
+  try {
+    sw = await invoke('save_software_policy', { add, exclude });
+    renderSoftware();
+    await refresh(); // 취합한 결과의 PC-17 판정이 새 목록으로 바뀐다
+  } catch (e) {
+    message(String(e), 'err');
+  }
+}
+
+$('swForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const k = $('swInput').value.trim();
+  if (!k || !sw) return;
+  $('swInput').value = '';
+  if (sw.base.some((x) => same(x, k))) {
+    // 기본 목록에 있는 이름이면 제외만 풀어 준다
+    saveSoftware(sw.add, sw.exclude.filter((x) => !same(x, k)));
+  } else if (!sw.add.some((x) => same(x, k))) {
+    saveSoftware([...sw.add, k], sw.exclude);
+  }
+});
+$('exportConfig').addEventListener('click', (e) => act(e.currentTarget, async () => {
+  const path = await invoke('export_client_config');
+  if (path) message(`배포용 설정을 저장했습니다: ${path}`, 'ok');
+}));
+for (const [id, pick] of [['buildClient', false], ['buildClientPick', true]]) {
+  $(id).addEventListener('click', (e) => act(e.currentTarget, async () => {
+    const out = await invoke('build_client', { pick });
+    if (!out) return; // 선택 창에서 취소
+    const lines = [`클라이언트를 만들었습니다: ${out.dir}`, ...out.files.map((f) => '· ' + f), ...out.notes.map((n) => '※ ' + n)];
+    message(lines.join('\n'), out.notes.length ? 'warn' : 'ok');
+  }));
+}
+invoke('software_policy').then((p) => { sw = p; renderSoftware(); }).catch((e) => message(String(e), 'err'));
+
 $('all').addEventListener('change', refresh);
 $('onlyFail').addEventListener('change', renderPcs);
 $('search').addEventListener('input', renderPcs);
