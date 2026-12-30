@@ -1,10 +1,8 @@
 # ISMS-P PC check - Windows fact collector (READ ONLY, changes no settings)
 # Emits a single JSON object on stdout. Keep this file ASCII-only.
-# $svcNames (service name array) is prepended by the caller.
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-if ($null -eq $svcNames) { $svcNames = @() }
 
 $f = [ordered]@{}
 $f.elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -229,11 +227,10 @@ $f.protection = [ordered]@{
 $rc = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Setup\RecoveryConsole'
 $f.recovery_console_security_level = "$($rc.SecurityLevel)"
 
-# --- unnecessary services (KISA PC-05) ---------------------------------------------------
+# --- services (KISA PC-05; which ones are unnecessary is decided when judging) -----------
 $svcs = @()
-foreach ($n in $svcNames) {
-    $sv = Get-Service -Name $n
-    if ($sv) { $svcs += [ordered]@{ name = "$($sv.Name)"; display = "$($sv.DisplayName)"; status = "$($sv.Status)"; start = "$($sv.StartType)" } }
+foreach ($sv in @(Get-Service)) {
+    $svcs += [ordered]@{ name = "$($sv.Name)"; display = "$($sv.DisplayName)"; status = "$($sv.Status)"; start = "$($sv.StartType)" }
 }
 $f.services = @($svcs)
 

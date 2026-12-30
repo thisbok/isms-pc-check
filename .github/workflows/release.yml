@@ -103,15 +103,6 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = macOS ]; then ARGS="--bundles app,dmg --target universal-apple-darwin"; else ARGS="--bundles nsis"; fi
           (cd apps/client/src-tauri && npx --yes @tauri-apps/cli@2 build $ARGS)
-          # 관리자 앱의 '클라이언트 앱 만들기' 가 쓸 기본 클라이언트를 관리자 앱에 함께 넣는다.
-          # 설정을 내장한 클라이언트는 심은 설정보다 내장 설정을 우선하므로 기본 클라이언트로 쓰지 않는다.
-          if [ -n "$DEFAULT_CONFIG_TEXT" ]; then
-            echo "::warning::ISMS_DEFAULT_CONFIG 가 있어 관리자 앱에 기본 클라이언트를 넣지 않습니다."
-          elif [ "$RUNNER_OS" = macOS ]; then
-            ditto "target/universal-apple-darwin/release/bundle/macos/ISMS PC Check.app" "apps/admin/src-tauri/client-templates/ISMS PC Check.app"
-          else
-            cp target/release/isms-client-app.exe apps/admin/src-tauri/client-templates/
-          fi
           (cd apps/admin/src-tauri && npx --yes @tauri-apps/cli@2 build $ARGS)
           find target -path '*release/bundle/*' \( -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
           ls -la out

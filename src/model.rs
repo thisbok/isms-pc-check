@@ -120,8 +120,9 @@ pub struct Report {
     pub device: Device,
     pub summary: Summary,
     pub items: Vec<CheckItem>,
-    /// 설치된 프로그램 이름 전체. 관리자가 취합할 때 현재 감시 목록으로 PC-17 을 다시 판정한다.
-    pub installed_software: Vec<String>,
+    /// 진단 시점의 조회값 원본 (OS 별 형식). 관리자가 취합할 때 이 값을 현재 판정 기준으로 다시 판정한다.
+    /// `items` 는 진단 당시 클라이언트가 판정한 값이다.
+    pub facts: serde_json::Value,
     /// 이 프로그램으로 수행한 조치 이력 (없으면 생략). items 는 조치 후 재진단 결과이다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remediations: Vec<crate::remediate::RemediationRecord>,
@@ -130,7 +131,7 @@ pub struct Report {
 impl Report {
     /// 진단 결과와 입력값(이름·이메일·확정 IP)으로 보고서를 만든다.
     pub fn build(user_name: &str, email: &str, ip: &str, diagnosis: crate::checks::Diagnosis) -> Self {
-        let crate::checks::Diagnosis { mut device, items, installed_software } = diagnosis;
+        let crate::checks::Diagnosis { mut device, items, facts } = diagnosis;
         let now = chrono::Local::now();
         if !ip.trim().is_empty() {
             device.ip_address = ip.trim().to_string();
@@ -144,7 +145,7 @@ impl Report {
             summary: Summary::from_items(&items),
             device,
             items,
-            installed_software,
+            facts,
             remediations: Vec::new(),
         }
     }

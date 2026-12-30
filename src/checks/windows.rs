@@ -30,8 +30,7 @@ pub fn diagnose(p: &Policy, sw: &Software) -> anyhow::Result<Diagnosis> {
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let svc: Vec<String> = sw.unnecessary_services.iter().map(|k| format!("'{}'", k.replace('\'', "''"))).collect();
-    let script = format!("$svcNames = @({})\r\n{}", svc.join(","), COLLECTOR);
+    let script = COLLECTOR;
 
     let path = std::env::temp_dir().join(format!("isms-pc-check-{}.ps1", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -118,9 +117,17 @@ fn or_unset(v: &str) -> &str {
 // ---------------------------------------------------------------------------
 
 pub fn evaluate(f: &Value, p: &Policy, sw: &Software, today: NaiveDate) -> Diagnosis {
+    Diagnosis {
+        device: device_info(f, b(f, &["elevated"]).unwrap_or(false)),
+        items: evaluate_items(f, p, sw, today),
+        facts: f.clone(),
+    }
+}
+
+/// 조회값을 판정 기준에 따라 판정한다. 시스템을 조회하지 않으므로 관리자 앱에서도 그대로 쓴다.
+pub fn evaluate_items(f: &Value, p: &Policy, sw: &Software, today: NaiveDate) -> Vec<CheckItem> {
     let elevated = b(f, &["elevated"]).unwrap_or(false);
     let admin_hint = if elevated { "" } else { " (관리자 권한으로 실행하면 정확히 확인됩니다)" };
-    let device = device_info(f, elevated);
     let mut items: Vec<CheckItem> = Vec::new();
 
     // ---- PC-01 : 패스워드 최대 사용 기간 --------------------------------
@@ -365,9 +372,11 @@ pub fn evaluate(f: &Value, p: &Policy, sw: &Software, today: NaiveDate) -> Diagn
     ));
 
     // ---- PC-19 : 불필요한 서비스 (KISA PC-05) ---------------------------
+    // 수집기는 전체 서비스를 싣는다. 점검 대상은 설정의 목록으로 고른다
     let services = arr(f, &["services"]);
     let running: Vec<String> = services
         .iter()
+        .filter(|x| sw.unnecessary_services.iter().any(|n| n.eq_ignore_ascii_case(&s(x, &["name"]))))
         .filter(|x| s(x, &["status"]).eq_ignore_ascii_case("running"))
         .map(|x| format!("{} ({})", s(x, &["display"]), s(x, &["name"])))
         .collect();
@@ -433,7 +442,7 @@ pub fn evaluate(f: &Value, p: &Policy, sw: &Software, today: NaiveDate) -> Diagn
     // ---- PC-24 : 백신 실시간 감시 (KISA PC-14) --------------------------
     items.push(av_realtime);
 
-    Diagnosis { device, items, installed_software: installed }
+    items
 }
 
 fn device_info(f: &Value, elevated: bool) -> Device {
@@ -599,7 +608,7 @@ mod tests {
             "screensaver": {"active": "1", "secure": "1", "timeout": "600", "exe": "C:\\Windows\\system32\\scrnsave.scr"},
             "shares": [{"name": "C$", "path": "C:\\", "type": 2147483648.0}, {"name": "IPC$", "path": "", "type": 2147483651.0}],
             "auto_share_wks": "0", "recovery_console_security_level": "0",
-            "services": [{"name": "RemoteRegistry", "display": "Remote Registry", "status": "Stopped", "start": "Disabled"}],
+            "services": [{"name": "RemoteRegistry", "display": "Remote Registry", "status": "Stopped", "start": "Disabled"}, {"name": "Dhcp", "display": "DHCP Client", "status": "Running", "start": "Automatic"}],
             "volumes": [{"drive": "C:", "fs": "NTFS"}], "boot_entries": 2,
             "browser": {"cache_persistent": "0"},
             "remote": {"rdp_deny": "1", "sshd_status": "", "remote_assistance": "0"},

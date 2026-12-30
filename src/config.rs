@@ -178,17 +178,12 @@ pub fn exe_dir() -> PathBuf {
 pub const EMBEDDED: &str = include_str!(concat!(env!("OUT_DIR"), "/default-config.toml"));
 
 impl Config {
-    /// 실행 파일에 들어 있는 설정이 있으면 그것을 돌려준다.
-    /// 빌드할 때 내장한 설정이 먼저이고, 없으면 관리자 앱이 심은 설정(`stamp`)을 쓴다.
+    /// 빌드할 때 내장한 설정이 있으면 그것을 돌려준다.
     pub fn embedded() -> Result<Option<Config>> {
-        let (text, what) = if !EMBEDDED.trim().is_empty() {
-            (EMBEDDED.to_string(), "내장 설정 형식 오류")
-        } else if let Some(text) = crate::stamp::read() {
-            (text, "배포본에 들어 있는 설정 형식 오류")
-        } else {
+        if EMBEDDED.trim().is_empty() {
             return Ok(None);
-        };
-        toml::from_str(text.trim_start_matches('\u{feff}')).map(Some).context(what)
+        }
+        toml::from_str(EMBEDDED.trim_start_matches('\u{feff}')).map(Some).context("내장 설정 형식 오류")
     }
 
     /// 클라이언트용 로드. 우선순위: 지정 경로 → 내장 설정 → 실행 파일 폴더 → 현재 폴더 → 기본값.

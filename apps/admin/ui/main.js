@@ -129,7 +129,7 @@ function detail(r) {
   ];
   const fixes = r.remediations || [];
   if (fixes.length) info.push(['조치 이력', fixes.map((f) => `${f.code} ${LABEL[f.before] || f.before}→${LABEL[f.after] || f.after}`).join(', ')]);
-  const installed = r.installed_software;
+  const installed = (r.facts && r.facts.installed_software) || [];
   return h('div', null,
     h('dl', { class: 'info' }, ...info.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
     h('details', { class: 'installed' }, h('summary', null, `설치된 프로그램 ${installed.length}개`), h('pre', null, installed.join('\n'))),
@@ -177,6 +177,27 @@ $('copyKey').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(data.public_key); message('공개키를 복사했습니다.', 'ok'); }
   catch (e) { message('공개키: ' + data.public_key, 'info'); }
 });
+// ---- 판정 기준 (임계값). 화면 잠금은 분 단위로 보여 주고 초로 저장한다 ----
+const POLICY_NUMBERS = ['max_password_age_days', 'min_password_length', 'lockout_threshold', 'patch_max_age_days', 'min_macos_major'];
+function renderPolicy(p) {
+  for (const k of POLICY_NUMBERS) $('p_' + k).value = p[k];
+  $('p_screen_lock_minutes').value = Math.round(p.screen_lock_seconds / 60);
+  $('p_check_default_shares').checked = p.check_default_shares;
+}
+$('policyForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const policy = { screen_lock_seconds: Number($('p_screen_lock_minutes').value) * 60, check_default_shares: $('p_check_default_shares').checked };
+  for (const k of POLICY_NUMBERS) policy[k] = Number($('p_' + k).value);
+  try {
+    renderPolicy(await invoke('save_policy', { policy }));
+    await refresh(); // 취합한 결과가 새 기준으로 다시 판정된다
+    message('판정 기준을 저장했습니다. 가져온 결과를 새 기준으로 다시 판정했습니다.', 'ok');
+  } catch (err) {
+    message(String(err), 'err');
+  }
+});
+invoke('policy').then(renderPolicy).catch((e) => message(String(e), 'err'));
+
 // ---- 비인가 소프트웨어 (PC-17) 감시 목록: 기본 목록 + 추가 − 제외 ----
 let sw = null;
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -221,16 +242,8 @@ $('swForm').addEventListener('submit', (e) => {
 });
 $('exportConfig').addEventListener('click', (e) => act(e.currentTarget, async () => {
   const path = await invoke('export_client_config');
-  if (path) message(`배포용 설정을 저장했습니다: ${path}`, 'ok');
+  if (path) message(`판정 기준 파일을 저장했습니다: ${path}\n임직원이 클라이언트의 '판정 기준 파일 불러오기' 로 적용할 수 있습니다.`, 'ok');
 }));
-for (const [id, pick] of [['buildClient', false], ['buildClientPick', true]]) {
-  $(id).addEventListener('click', (e) => act(e.currentTarget, async () => {
-    const out = await invoke('build_client', { pick });
-    if (!out) return; // 선택 창에서 취소
-    const lines = [`클라이언트를 만들었습니다: ${out.dir}`, ...out.files.map((f) => '· ' + f), ...out.notes.map((n) => '※ ' + n)];
-    message(lines.join('\n'), out.notes.length ? 'warn' : 'ok');
-  }));
-}
 invoke('software_policy').then((p) => { sw = p; renderSoftware(); }).catch((e) => message(String(e), 'err'));
 
 $('all').addEventListener('change', refresh);

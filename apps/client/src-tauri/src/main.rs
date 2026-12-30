@@ -25,14 +25,47 @@ struct AppState {
     last_saved: Mutex<Option<PathBuf>>,
 }
 
-/// 설정 탐색: 앱 설정 폴더 → 실행 파일 폴더 → 기본값
+/// 불러온 판정 기준 파일이 놓이는 곳 (앱 설정 폴더)
+fn imported_config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map(|d| d.join(CONFIG_FILE)).map_err(|e| e.to_string())
+}
+
+/// 설정 탐색: 불러온 판정 기준 파일 → 배포본에 들어 있는 설정 → 실행 파일 폴더 → 기본값.
+/// 최종 판정은 관리자가 제출된 조회값으로 다시 하므로, 여기 기준은 화면 표시와 조치 안내에만 쓰인다.
 fn load_config(app: &AppHandle) -> Result<Config, String> {
-    let in_app_dir = app.path().app_config_dir().ok().map(|d| d.join(CONFIG_FILE)).filter(|p| p.is_file());
-    // 내장 설정이 있는 배포본은 PC 에 놓인 설정 파일을 쓰지 않는다
-    if let Some(cfg) = Config::embedded().map_err(|e| format!("{e:#}"))? {
+    let shipped = Config::embedded().map_err(|e| format!("{e:#}"))?;
+    let imported = imported_config_path(app)?;
+    if imported.is_file() {
+        let (mut cfg, _) = Config::load(Some(&imported)).map_err(|e| format!("{e:#}"))?;
+        // 불러온 파일에 공개키가 없으면 배포본의 공개키를 그대로 쓴다 (결과가 평문으로 저장되지 않게)
+        if cfg.encryption.recipient.trim().is_empty() {
+            if let Some(shipped) = shipped {
+                cfg.encryption = shipped.encryption;
+            }
+        }
         return Ok(cfg);
     }
-    Config::load(in_app_dir.as_deref()).map(|(c, _)| c).map_err(|e| format!("{e:#}"))
+    match shipped {
+        Some(cfg) => Ok(cfg),
+        None => Config::load(None).map(|(c, _)| c).map_err(|e| format!("{e:#}")),
+    }
+}
+
+/// 보안 담당자에게 받은 판정 기준 파일을 불러온다. 취소하면 false.
+#[tauri::command]
+async fn import_config(app: AppHandle) -> Result<bool, String> {
+    let Some(picked) = app.dialog().file().add_filter("판정 기준 파일", &["toml"]).blocking_pick_file() else {
+        return Ok(false);
+    };
+    let src = picked.into_path().map_err(|e| e.to_string())?;
+    // 형식이 올바른 파일만 받는다
+    Config::load(Some(&src)).map_err(|e| format!("{e:#}"))?;
+    let dest = imported_config_path(&app)?;
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&src, &dest).map_err(|e| format!("판정 기준 파일을 저장할 수 없습니다: {e}"))?;
+    Ok(true)
 }
 
 #[derive(Serialize)]
@@ -159,7 +192,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![diagnose, remediate_selected, open_settings, save, reveal_saved])
+        .invoke_handler(tauri::generate_handler![diagnose, remediate_selected, open_settings, save, reveal_saved, import_config])
         .run(tauri::generate_context!())
         .expect("앱 실행 실패");
 }

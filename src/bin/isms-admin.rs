@@ -214,9 +214,9 @@ fn load(cfg: &Config, dir: &Path, from_s3: bool) -> Result<Vec<Report>> {
 
 fn make_report(cfg: &Config, dir: &Path, from_s3: bool, out: Option<PathBuf>, all: bool) -> Result<()> {
     let mut reports = load(cfg, dir, from_s3)?;
-    // 비인가 소프트웨어(PC-17)는 현재 감시 목록으로 다시 판정한다
+    // 결과에 실린 조회값을 현재 판정 기준으로 다시 판정한다
     for r in &mut reports {
-        isms_pc_check::checks::rejudge_software(r, &cfg.software);
+        isms_pc_check::checks::rejudge(r, &cfg.policy, &cfg.software);
     }
     if reports.is_empty() {
         bail!("진단 결과(JSON)가 없습니다. 먼저 제출받은 결과를 가져오세요 (isms-admin import <파일/폴더>).");
@@ -225,7 +225,7 @@ fn make_report(cfg: &Config, dir: &Path, from_s3: bool, out: Option<PathBuf>, al
     let reports = if all { reports } else { report::latest_per_device(reports) };
     let out_dir = out.unwrap_or_else(|| dir.join("_report"));
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-    let w = report::write_all(&reports, &out_dir, &now)?;
+    let w = report::write_all(&reports, &out_dir, &now, &report::basis(&cfg.policy, &cfg.software))?;
     let fail_pcs = reports.iter().filter(|r| r.summary.fail > 0).count();
     println!("진단 결과 {loaded}건 로드 → 보고 대상 {}건 (취약 항목 보유 PC {fail_pcs}대)", reports.len());
     println!("  PC별 요약  : {}", w.summary_csv.display());
@@ -240,7 +240,7 @@ fn list(cfg: &Config, dir: &Path) -> Result<()> {
     }
     let mut reports = storage::load_local(dir, key()?.as_ref())?;
     for (_, r) in &mut reports {
-        isms_pc_check::checks::rejudge_software(r, &cfg.software);
+        isms_pc_check::checks::rejudge(r, &cfg.policy, &cfg.software);
     }
     println!("{:<20} {:<10} {:<28} {:<18} {:<16} {:>4} {:>4} {:>4}", "진단일시", "사용자", "이메일", "호스트명", "IP", "양호", "취약", "수동");
     for (_, r) in &reports {

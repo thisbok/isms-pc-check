@@ -50,6 +50,28 @@
     <div class="note">행을 클릭하면 항목별 현황과 조치 방법이 펼쳐집니다.</div>
   </section>
 
+  <h2>판정 기준</h2>
+  <div class="card flush">
+    <form id="policyForm">
+      <div class="row">
+        <div class="field"><label for="p_max_password_age_days">PC-01 패스워드 최대 사용 기간 (일)</label><input id="p_max_password_age_days" type="number" min="1" max="3650" required></div>
+        <div class="field"><label for="p_min_password_length">PC-02 패스워드 최소 길이 (자)</label><input id="p_min_password_length" type="number" min="1" max="64" required></div>
+        <div class="field"><label for="p_lockout_threshold">PC-03 계정 잠금 임계값 (회)</label><input id="p_lockout_threshold" type="number" min="1" max="100" required></div>
+      </div>
+      <div class="row gap-top">
+        <div class="field"><label for="p_screen_lock_minutes">PC-06 화면 잠금 대기 시간 (분)</label><input id="p_screen_lock_minutes" type="number" min="1" max="1440" required></div>
+        <div class="field"><label for="p_patch_max_age_days">PC-11 보안패치 허용 경과 (일, Windows)</label><input id="p_patch_max_age_days" type="number" min="1" max="3650" required></div>
+        <div class="field"><label for="p_min_macos_major">PC-12 최소 macOS 버전</label><input id="p_min_macos_major" type="number" min="10" max="99" required></div>
+      </div>
+      <div class="toolbar">
+        <label class="check"><input id="p_check_default_shares" type="checkbox"> PC-07 Windows 기본 공유(C$, ADMIN$)도 제거 대상으로 봄</label>
+        <span class="spacer"></span>
+        <button type="submit" class="primary">기준 저장</button>
+      </div>
+    </form>
+    <div class="note">판정은 이 앱이 합니다. 클라이언트는 조회값을 그대로 제출하고, 이 앱이 위 기준과 아래 비인가 목록으로 판정합니다. 기준을 바꾸면 이미 가져온 결과에도 바로 반영됩니다.</div>
+  </div>
+
   <h2>비인가 소프트웨어 (PC-17)</h2>
   <div class="card flush">
     <h3 class="first">기본 목록 <span class="sub">누르면 감시 대상에서 제외 / 다시 누르면 복원</span></h3>
@@ -61,19 +83,15 @@
       <button type="submit">추가</button>
     </form>
     <div class="note">이름은 대소문자 구분 없이 부분 일치로 찾습니다 (4글자 이하 영문은 단어 단위). 변경 내용은 바로 저장됩니다.</div>
-    <div class="note">판정은 이 앱이 합니다. 목록을 바꾸면 이미 가져온 결과를 포함해 PC-17 판정에 바로 반영되며, 클라이언트를 다시 전달할 필요가 없습니다.</div>
   </div>
 
-  <h2>클라이언트 배포</h2>
+  <h2>판정 기준 파일</h2>
   <div class="card flush">
     <div class="toolbar first">
-      <button id="buildClient" class="primary">클라이언트 앱 만들기</button>
-      <button id="buildClientPick">기본 클라이언트를 골라서 만들기</button>
-      <span class="spacer"></span>
-      <button id="exportConfig">설정 파일만 내보내기</button>
+      <button id="exportConfig">판정 기준 파일 내보내기</button>
     </div>
-    <div class="note">현재 판정 기준, 위 비인가 소프트웨어 목록, 암호화 공개키를 넣은 임직원용 클라이언트를 이 PC 에 만듭니다. 만들어진 파일을 임직원에게 직접 전달하세요.</div>
-    <div class="note">판정 기준(패스워드 기간 등)을 바꾸면 다시 만들어 전달해야 합니다. 비인가 소프트웨어 목록은 취합할 때 이 앱에서 판정하므로 다시 전달하지 않아도 됩니다 (임직원 화면의 PC-17 은 만들 당시 목록 기준의 참고용). macOS 앱은 Mac 에서만, Windows 실행 파일(.exe)은 어느 쪽에서나 만들 수 있습니다.</div>
+    <div class="note">현재 판정 기준, 비인가 소프트웨어 목록, 암호화 공개키를 담은 클라이언트용 설정 파일을 저장합니다 (S3 정보는 들어가지 않습니다). 임직원에게 전달해 클라이언트의 '판정 기준 파일 불러오기' 로 적용하게 하세요.</div>
+    <div class="note">기준이나 목록을 바꿀 때마다 다시 전달할 필요는 없습니다. 최종 판정은 이 앱이 하기 때문입니다. 임직원 화면의 판정과 조치 안내까지 새 기준에 맞추려는 경우에만 전달하면 됩니다.</div>
   </div>
 
   <h2>설정</h2>

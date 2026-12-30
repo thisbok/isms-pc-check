@@ -3,8 +3,9 @@
 
 use super::{item, software_item, Diagnosis};
 use crate::config::{Policy, Software};
-use crate::model::{Device, Verdict};
+use crate::model::{CheckItem, Device, Verdict};
 use crate::util::{first_int, primary_ip, run, run_out};
+use serde::{Deserialize, Serialize};
 
 const SU_PREFS: &str = "/Library/Preferences/com.apple.SoftwareUpdate";
 const LOGIN_PREFS: &str = "/Library/Preferences/com.apple.loginwindow";
@@ -35,21 +36,123 @@ impl Ctx {
     }
 }
 
+/// 진단 시점의 조회값 (명령 출력 원본). 결과 파일에 그대로 실리고,
+/// 클라이언트와 관리자 앱이 같은 `evaluate` 로 판정한다.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Facts {
+    /// 콘솔 로그인 계정
+    pub login_user: String,
+    pub os_version: String,
+    pub os_build: String,
+    /// `pwpolicy -getaccountpolicies` (전역 + 로그인 계정)
+    pub pwpolicy: String,
+    /// loginwindow GuestEnabled
+    pub guest_enabled: String,
+    /// `sysadminctl -guestAccount status`
+    pub guest_status: String,
+    /// loginwindow autoLoginUser
+    pub auto_login_user: String,
+    /// com.apple.screensaver idleTime (초)
+    pub screensaver_idle: String,
+    /// `pmset -g custom`
+    pub pmset_custom: String,
+    /// `sysadminctl -screenLock status`
+    pub screen_lock_status: String,
+    /// `netstat -anp tcp` 의 LISTEN 행
+    pub tcp_listen: Vec<String>,
+    /// `sharing -l`
+    pub sharing_list: String,
+    /// `socketfilterfw --getglobalstate`
+    pub firewall_state: String,
+    /// /Applications, ~/Applications 의 앱 이름
+    pub installed_software: Vec<String>,
+    /// `systemextensionsctl list`
+    pub system_extensions: String,
+    pub xprotect_version: String,
+    pub software_update: SoftwareUpdate,
+    /// `fdesetup status`
+    pub filevault_status: String,
+    /// `csrutil status`
+    pub sip_status: String,
+    /// `spctl --status`
+    pub gatekeeper_status: String,
+    /// `dscl . -read /Groups/admin GroupMembership`
+    pub admin_group: String,
+}
+
+/// /Library/Preferences/com.apple.SoftwareUpdate 의 값 (`defaults read` 출력 그대로, 키가 없으면 빈 값)
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct SoftwareUpdate {
+    pub automatic_check_enabled: String,
+    pub automatic_download: String,
+    pub critical_update_install: String,
+    pub automatically_install_macos_updates: String,
+    pub recommended_updates: String,
+    pub last_full_successful_date: String,
+}
+
 pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     let ctx = Ctx {
         user: run_out("stat", &["-f", "%Su", "/dev/console"]),
         root: run_out("id", &["-u"]) == "0",
     };
     let device = device_info(&ctx);
+    let facts = collect(&ctx, &device);
+    let items = evaluate(&facts, p, sw);
+    Diagnosis { device, items, facts: serde_json::to_value(&facts).unwrap_or_default() }
+}
+
+/// 조회만 한다. 판정은 하지 않는다.
+fn collect(ctx: &Ctx, device: &Device) -> Facts {
+    let mut pwpolicy = run_out("pwpolicy", &["-getaccountpolicies"]);
+    if !ctx.user.is_empty() {
+        pwpolicy.push('\n');
+        pwpolicy.push_str(&run_out("pwpolicy", &["-u", &ctx.user, "-getaccountpolicies"]));
+    }
+    let su = |key: &str| run_out("defaults", &["read", SU_PREFS, key]);
+    Facts {
+        login_user: ctx.user.clone(),
+        os_version: device.os_version.clone(),
+        os_build: device.os_build.clone(),
+        pwpolicy,
+        guest_enabled: run_out("defaults", &["read", LOGIN_PREFS, "GuestEnabled"]),
+        guest_status: run("sysadminctl", &["-guestAccount", "status"]),
+        auto_login_user: run_out("defaults", &["read", LOGIN_PREFS, "autoLoginUser"]),
+        screensaver_idle: ctx.user_cmd("defaults", &["-currentHost", "read", "com.apple.screensaver", "idleTime"]),
+        pmset_custom: run_out("pmset", &["-g", "custom"]),
+        screen_lock_status: ctx.user_cmd("sysadminctl", &["-screenLock", "status"]),
+        tcp_listen: run_out("netstat", &["-anp", "tcp"]).lines().filter(|l| l.contains("LISTEN")).map(|l| l.trim().to_string()).collect(),
+        sharing_list: run_out("sharing", &["-l"]),
+        firewall_state: run("/usr/libexec/ApplicationFirewall/socketfilterfw", &["--getglobalstate"]),
+        installed_software: installed_apps(&ctx.user),
+        system_extensions: run_out("systemextensionsctl", &["list"]),
+        xprotect_version: run_out(
+            "defaults",
+            &["read", "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info", "CFBundleShortVersionString"],
+        ),
+        software_update: SoftwareUpdate {
+            automatic_check_enabled: su("AutomaticCheckEnabled"),
+            automatic_download: su("AutomaticDownload"),
+            critical_update_install: su("CriticalUpdateInstall"),
+            automatically_install_macos_updates: su("AutomaticallyInstallMacOSUpdates"),
+            recommended_updates: su("RecommendedUpdates"),
+            last_full_successful_date: su("LastFullSuccessfulDate"),
+        },
+        filevault_status: run("fdesetup", &["status"]),
+        sip_status: run("csrutil", &["status"]),
+        gatekeeper_status: run("spctl", &["--status"]),
+        admin_group: run_out("dscl", &[".", "-read", "/Groups/admin", "GroupMembership"]),
+    }
+}
+
+/// 조회값을 판정 기준에 따라 판정한다. 시스템을 조회하지 않으므로 관리자 앱에서도 그대로 쓴다.
+pub fn evaluate(f: &Facts, p: &Policy, sw: &Software) -> Vec<CheckItem> {
     let mut items = Vec::new();
 
     // ---- PC-01 ~ 03 : 패스워드 정책 ------------------------------------
-    let mut xml = run_out("pwpolicy", &["-getaccountpolicies"]);
-    if !ctx.user.is_empty() {
-        xml.push('\n');
-        xml.push_str(&run_out("pwpolicy", &["-u", &ctx.user, "-getaccountpolicies"]));
-    }
-    let pw = parse_pwpolicy(&xml);
+    let pw = parse_pwpolicy(&f.pwpolicy);
     let pw_fix = "이 프로그램의 '패스워드 정책 적용' 조치 또는 MDM 프로파일로 패스워드 정책을 적용";
 
     items.push(match pw.expires_days {
@@ -77,9 +180,7 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     });
 
     // ---- PC-04 : 게스트 계정 --------------------------------------------
-    let guest_pref = run_out("defaults", &["read", LOGIN_PREFS, "GuestEnabled"]);
-    let guest_status = run("sysadminctl", &["-guestAccount", "status"]).to_lowercase();
-    let guest_on = guest_pref == "1" || guest_status.contains("guest account enabled");
+    let guest_on = f.guest_enabled == "1" || f.guest_status.to_lowercase().contains("guest account enabled");
     items.push(item(
         p,
         "PC-04",
@@ -89,7 +190,7 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     ));
 
     // ---- PC-05 : 자동 로그인 --------------------------------------------
-    let auto = run_out("defaults", &["read", LOGIN_PREFS, "autoLoginUser"]);
+    let auto = &f.auto_login_user;
     items.push(if auto.is_empty() {
         item(p, "PC-05", Verdict::Pass, "자동 로그인: 사용 안 함", "")
     } else {
@@ -98,11 +199,12 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     });
 
     // ---- PC-06 : 화면 잠금 ----------------------------------------------
-    items.push(check_screen_lock(p, &ctx));
+    items.push(check_screen_lock(p, f));
 
     // ---- PC-07 : 공유 폴더 ----------------------------------------------
-    let ports = listening_ports();
-    let shares: Vec<String> = run_out("sharing", &["-l"])
+    let ports = listening_ports(&f.tcp_listen);
+    let shares: Vec<String> = f
+        .sharing_list
         .lines()
         .filter_map(|l| l.trim().strip_prefix("name:").map(|v| v.trim().to_string()))
         .collect();
@@ -132,7 +234,7 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     ));
 
     // ---- PC-09 : 방화벽 -------------------------------------------------
-    let fw = run("/usr/libexec/ApplicationFirewall/socketfilterfw", &["--getglobalstate"]);
+    let fw = f.firewall_state.clone();
     let fw_on = fw.to_lowercase().contains("enabled") || fw.contains("State = 1") || fw.contains("State = 2");
     items.push(item(
         p,
@@ -143,25 +245,24 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     ));
 
     // ---- PC-10 : 백신 ---------------------------------------------------
-    let apps = installed_apps(&ctx.user);
-    let [av_install, av_realtime] = check_antivirus(p, &apps);
+    let [av_install, av_realtime] = check_antivirus(p, f);
     items.push(av_install);
 
     // ---- PC-11 : 보안패치 -----------------------------------------------
-    items.push(check_updates(p, &device));
+    items.push(check_updates(p, f));
 
     // ---- PC-12 : OS 지원 여부 -------------------------------------------
-    let major = first_int(&device.os_version).unwrap_or(0);
+    let major = first_int(&f.os_version).unwrap_or(0);
     items.push(item(
         p,
         "PC-12",
         if major >= p.min_macos_major { Verdict::Pass } else { Verdict::Fail },
-        format!("macOS {} (빌드 {}) / 지원 기준: macOS {} 이상", device.os_version, device.os_build, p.min_macos_major),
+        format!("macOS {} (빌드 {}) / 지원 기준: macOS {} 이상", f.os_version, f.os_build, p.min_macos_major),
         "보안 업데이트가 제공되는 macOS 버전으로 업그레이드 (업그레이드 불가 기종은 교체 계획 수립)",
     ));
 
     // ---- PC-13 : 디스크 암호화 ------------------------------------------
-    let fv = run("fdesetup", &["status"]);
+    let fv = f.filevault_status.clone();
     items.push(item(
         p,
         "PC-13",
@@ -174,25 +275,25 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     items.push(item(p, "PC-14", Verdict::Na, "macOS 는 이동식 미디어 자동실행(AutoRun) 기능을 제공하지 않음", ""));
 
     // ---- PC-15 : OS 보호 기능 -------------------------------------------
-    let sip = run("csrutil", &["status"]);
-    let gk = run("spctl", &["--status"]);
+    let (sip, gk) = (&f.sip_status, &f.gatekeeper_status);
     let ok = sip.contains("enabled") && gk.contains("assessments enabled");
     items.push(item(
         p,
         "PC-15",
         if ok { Verdict::Pass } else { Verdict::Fail },
-        format!("SIP: {}\nGatekeeper: {}", or_unknown(&sip), or_unknown(&gk)),
+        format!("SIP: {}\nGatekeeper: {}", or_unknown(sip), or_unknown(gk)),
         "Gatekeeper: 'sudo spctl --master-enable' / SIP: 복구 모드 터미널에서 'csrutil enable'",
     ));
 
     // ---- PC-16 : 관리자 계정 --------------------------------------------
-    let admins: Vec<String> = run_out("dscl", &[".", "-read", "/Groups/admin", "GroupMembership"])
+    let admins: Vec<String> = f
+        .admin_group
         .split_whitespace()
         .skip(1)
         .filter(|u| *u != "root")
         .map(String::from)
         .collect();
-    let is_admin = admins.iter().any(|a| *a == ctx.user);
+    let is_admin = admins.iter().any(|a| *a == f.login_user);
     items.push(item(
         p,
         "PC-16",
@@ -200,14 +301,14 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
         format!(
             "관리자 그룹 계정: {}\n로그인 계정({})의 관리자 권한: {}",
             if admins.is_empty() { "없음".into() } else { admins.join(", ") },
-            ctx.user,
+            f.login_user,
             if is_admin { "있음" } else { "없음" }
         ),
         "업무상 관리자 권한이 필요한지 확인하고, 불필요하면 '표준' 사용자로 전환",
     ));
 
     // ---- PC-17 : 비인가 소프트웨어 --------------------------------------
-    items.push(software_item(p, &apps, sw));
+    items.push(software_item(p, &f.installed_software, sw));
 
     // ---- PC-18 ~ 23 : Windows 전용 항목 (KISA PC-03, 05, 07, 08, 09, 18) ----
     for (code, why) in [
@@ -223,7 +324,7 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     // ---- PC-24 : 백신 실시간 감시 ---------------------------------------
     items.push(av_realtime);
 
-    Diagnosis { device, items, installed_software: apps }
+    items
 }
 
 fn on_off(b: bool) -> &'static str {
@@ -353,15 +454,12 @@ pub fn parse_pwpolicy(xml: &str) -> PwPolicy {
     out
 }
 
-fn check_screen_lock(p: &Policy, ctx: &Ctx) -> crate::model::CheckItem {
+fn check_screen_lock(p: &Policy, f: &Facts) -> CheckItem {
     // 화면 보호기 시작 시간(초). 미설정이면 빈 값
-    let idle = ctx
-        .user_cmd("defaults", &["-currentHost", "read", "com.apple.screensaver", "idleTime"])
-        .parse::<i64>()
-        .ok()
-        .filter(|n| *n > 0);
+    let idle = f.screensaver_idle.trim().parse::<i64>().ok().filter(|n| *n > 0);
     // 디스플레이 끄기(분). 전원 프로필(배터리/어댑터) 중 가장 긴 값, 하나라도 '안 함'(0)이면 무제한
-    let ds: Vec<i64> = run_out("pmset", &["-g", "custom"])
+    let ds: Vec<i64> = f
+        .pmset_custom
         .lines()
         .filter(|l| l.trim_start().starts_with("displaysleep"))
         .filter_map(first_int)
@@ -372,8 +470,7 @@ fn check_screen_lock(p: &Policy, ctx: &Ctx) -> crate::model::CheckItem {
         (a, b) => a.or(b),
     };
     // 잠금 해제 시 암호 요구 지연 시간
-    let lock_raw = ctx.user_cmd("sysadminctl", &["-screenLock", "status"]);
-    let lock_txt = lock_raw.rsplit("screenLock").next().unwrap_or("").trim().to_string();
+    let lock_txt = f.screen_lock_status.rsplit("screenLock").next().unwrap_or("").trim().to_string();
     let lock_delay = if lock_txt.contains("immediate") {
         Some(0)
     } else if lock_txt.contains("seconds") {
@@ -402,11 +499,10 @@ fn check_screen_lock(p: &Policy, ctx: &Ctx) -> crate::model::CheckItem {
     )
 }
 
-/// 외부에서 접근 가능한(루프백 제외) TCP 리슨 포트
-fn listening_ports() -> Vec<u16> {
-    let mut ports: Vec<u16> = run_out("netstat", &["-anp", "tcp"])
-        .lines()
-        .filter(|l| l.contains("LISTEN"))
+/// 외부에서 접근 가능한(루프백 제외) TCP 리슨 포트. 입력은 `netstat -anp tcp` 의 LISTEN 행
+fn listening_ports(lines: &[String]) -> Vec<u16> {
+    let mut ports: Vec<u16> = lines
+        .iter()
         .filter_map(|l| l.split_whitespace().nth(3))
         .filter_map(|addr| addr.rsplit_once('.'))
         .filter(|(host, _)| *host != "127.0.0.1" && *host != "::1")
@@ -448,15 +544,15 @@ fn installed_apps(user: &str) -> Vec<String> {
 }
 
 /// PC-10 (설치·업데이트) 와 PC-24 (실시간 감시)
-fn check_antivirus(p: &Policy, apps: &[String]) -> [crate::model::CheckItem; 2] {
+fn check_antivirus(p: &Policy, f: &Facts) -> [CheckItem; 2] {
     let is_av = |s: &str| {
         let low = s.to_lowercase();
         AV_KEYWORDS.iter().any(|k| low.contains(k))
     };
-    let av_apps: Vec<&String> = apps.iter().filter(|a| is_av(a)).collect();
+    let av_apps: Vec<&String> = f.installed_software.iter().filter(|a| is_av(a)).collect();
     // 시스템 확장: "*  *  TEAMID  bundleID (ver)  name  [activated enabled]"
-    let exts = run_out("systemextensionsctl", &["list"]);
-    let av_exts: Vec<(String, bool)> = exts
+    let av_exts: Vec<(String, bool)> = f
+        .system_extensions
         .lines()
         .filter(|l| l.contains('[') && is_av(l))
         .map(|l| {
@@ -465,10 +561,7 @@ fn check_antivirus(p: &Policy, apps: &[String]) -> [crate::model::CheckItem; 2] 
         })
         .collect();
     let active = av_exts.iter().any(|(_, on)| *on);
-    let xprotect = run_out(
-        "defaults",
-        &["read", "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info", "CFBundleShortVersionString"],
-    );
+    let xprotect = &f.xprotect_version;
     let mut cur = String::new();
     if av_apps.is_empty() && av_exts.is_empty() {
         cur.push_str("설치된 백신: 없음\n");
@@ -480,7 +573,7 @@ fn check_antivirus(p: &Policy, apps: &[String]) -> [crate::model::CheckItem; 2] 
             cur.push_str(&format!("보안 확장: {name} → {}\n", if *on { "동작 중" } else { "비활성" }));
         }
     }
-    cur.push_str(&format!("macOS 기본 보호(XProtect) 버전: {}", or_unknown(&xprotect)));
+    cur.push_str(&format!("macOS 기본 보호(XProtect) 버전: {}", or_unknown(xprotect)));
     let found = !av_apps.is_empty() || !av_exts.is_empty();
     // PC-10 설치·업데이트: 엔진 버전은 제품마다 달라 자동 확인할 수 없으므로 설치 여부로 판정한다
     let install = if found {
@@ -496,26 +589,27 @@ fn check_antivirus(p: &Policy, apps: &[String]) -> [crate::model::CheckItem; 2] 
     [install, realtime]
 }
 
-fn check_updates(p: &Policy, device: &Device) -> crate::model::CheckItem {
+fn check_updates(p: &Policy, f: &Facts) -> CheckItem {
+    let su = &f.software_update;
     // 키가 없으면 macOS 기본값(켜짐)으로 본다
-    let flag = |key: &str| run_out("defaults", &["read", SU_PREFS, key]) != "0";
-    let auto_check = flag("AutomaticCheckEnabled");
-    let auto_download = flag("AutomaticDownload");
-    let critical = flag("CriticalUpdateInstall");
-    let auto_os = flag("AutomaticallyInstallMacOSUpdates");
-    let pending: Vec<String> = run_out("defaults", &["read", SU_PREFS, "RecommendedUpdates"])
+    let auto_check = su.automatic_check_enabled != "0";
+    let auto_download = su.automatic_download != "0";
+    let critical = su.critical_update_install != "0";
+    let auto_os = su.automatically_install_macos_updates != "0";
+    let pending: Vec<String> = su
+        .recommended_updates
         .lines()
         .filter_map(|l| l.trim().strip_prefix("\"Display Name\" = "))
         .map(|v| unescape_defaults(v.trim_end_matches(';').trim_matches('"')))
         .collect();
-    let last = run_out("defaults", &["read", SU_PREFS, "LastFullSuccessfulDate"]);
+    let last = &su.last_full_successful_date;
     let cur = format!(
         "현재 버전: macOS {} ({})\n미적용 업데이트: {}\n업데이트 자동 확인: {} / 자동 다운로드: {} / 보안 대응 자동 설치: {} / macOS 자동 설치: {}\n마지막 업데이트 확인: {}",
-        device.os_version,
-        device.os_build,
+        f.os_version,
+        f.os_build,
         if pending.is_empty() { "없음".into() } else { format!("{}건 ({})", pending.len(), pending.join(", ")) },
         on_off(auto_check), on_off(auto_download), on_off(critical), on_off(auto_os),
-        or_unknown(&last)
+        or_unknown(last)
     );
     let ok = pending.is_empty() && auto_check && critical;
     item(
@@ -590,5 +684,42 @@ mod tests {
     fn literal_lockout_threshold() {
         let pw = parse_pwpolicy("<string>policyAttributeFailedAuthentications &lt; 5</string>");
         assert_eq!(pw.max_failed, Some(5));
+    }
+
+    #[test]
+    fn empty_facts_do_not_panic() {
+        let items = evaluate(&Facts::default(), &Policy::default(), &Software::default());
+        assert_eq!(items.len(), 24);
+    }
+
+    #[test]
+    fn judges_from_facts_with_given_policy() {
+        let f = Facts {
+            login_user: "kim".into(),
+            os_version: "27.2".into(),
+            screensaver_idle: "600".into(),
+            pmset_custom: "Battery Power:\n displaysleep 5\nAC Power:\n displaysleep 10".into(),
+            screen_lock_status: "2026-12-30 sysadminctl[1:2] screenLock delay is immediate".into(),
+            tcp_listen: vec!["tcp4 0 0 *.22 *.* LISTEN".into(), "tcp4 0 0 127.0.0.1.5900 *.* LISTEN".into()],
+            firewall_state: "Firewall is enabled. (State = 1)".into(),
+            filevault_status: "FileVault is On.".into(),
+            installed_software: vec!["KakaoTalk".into()],
+            admin_group: "GroupMembership: root kim".into(),
+            ..Facts::default()
+        };
+        let find = |items: &[CheckItem], code: &str| items.iter().find(|i| i.code == code).unwrap().result;
+        let items = evaluate(&f, &Policy::default(), &Software::default());
+        assert_eq!(find(&items, "PC-06"), Verdict::Pass);
+        assert_eq!(find(&items, "PC-08"), Verdict::Fail); // SSH 는 외부에 열려 있고, 루프백의 5900 은 무시
+        assert_eq!(find(&items, "PC-09"), Verdict::Pass);
+        assert_eq!(find(&items, "PC-12"), Verdict::Pass);
+        assert_eq!(find(&items, "PC-13"), Verdict::Pass);
+        assert_eq!(find(&items, "PC-17"), Verdict::Manual);
+
+        // 같은 조회값이라도 기준이 바뀌면 판정이 바뀐다
+        let strict = Policy { screen_lock_seconds: 300, min_macos_major: 28, ..Policy::default() };
+        let items = evaluate(&f, &strict, &Software::default());
+        assert_eq!(find(&items, "PC-06"), Verdict::Fail);
+        assert_eq!(find(&items, "PC-12"), Verdict::Fail);
     }
 }

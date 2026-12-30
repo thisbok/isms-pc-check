@@ -1,5 +1,6 @@
 //! 관리자용 취합 보고서: summary.csv / items.csv / report.html
 
+use crate::config::{Policy, Software};
 use crate::model::{Report, Verdict};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
@@ -23,7 +24,19 @@ pub struct Written {
     pub html: PathBuf,
 }
 
-pub fn write_all(reports: &[Report], out_dir: &Path, generated_at: &str) -> Result<Written> {
+/// 보고서에 남기는 판정 기준. 결과는 조회값을 이 기준으로 판정한 것이다.
+pub fn basis(p: &Policy, sw: &Software) -> String {
+    let list = |v: &[String]| if v.is_empty() { "없음".to_string() } else { v.join(", ") };
+    format!(
+        "패스워드 최대 사용 {}일 · 최소 길이 {}자 · 계정 잠금 {}회 · 화면 잠금 {}분 · 보안패치 {}일 이내 · macOS {} 이상 · 기본 공유 점검 {} · 비인가 소프트웨어 감시 {}개 (기본 목록에 추가: {} / 제외: {})",
+        p.max_password_age_days, p.min_password_length, p.lockout_threshold, p.screen_lock_seconds / 60, p.patch_max_age_days,
+        p.min_macos_major, if p.check_default_shares { "함" } else { "안 함" },
+        sw.effective_keywords().len(), list(&sw.watch_add), list(&sw.watch_exclude)
+    )
+}
+
+/// `basis` 는 판정에 쓴 기준 설명 (`basis()`), 보고서 머리에 기록한다.
+pub fn write_all(reports: &[Report], out_dir: &Path, generated_at: &str, basis: &str) -> Result<Written> {
     std::fs::create_dir_all(out_dir).with_context(|| format!("폴더 생성 실패: {}", out_dir.display()))?;
     let w = Written {
         summary_csv: out_dir.join("summary.csv"),
@@ -32,7 +45,7 @@ pub fn write_all(reports: &[Report], out_dir: &Path, generated_at: &str) -> Resu
     };
     std::fs::write(&w.summary_csv, summary_csv(reports))?;
     std::fs::write(&w.items_csv, items_csv(reports))?;
-    std::fs::write(&w.html, html(reports, generated_at))?;
+    std::fs::write(&w.html, html(reports, generated_at, basis))?;
     Ok(w)
 }
 
@@ -137,7 +150,7 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monos
 @media print{details{break-inside:avoid}body{background:#fff}}
 "#;
 
-fn html(reports: &[Report], generated_at: &str) -> String {
+fn html(reports: &[Report], generated_at: &str, basis: &str) -> String {
     let total = reports.len();
     let with_fail = reports.iter().filter(|r| r.summary.fail > 0).count();
     let fails: usize = reports.iter().map(|r| r.summary.fail).sum();
@@ -154,6 +167,10 @@ fn html(reports: &[Report], generated_at: &str) -> String {
     h.push_str(&format!(
         "<div class=\"meta\">생성 일시 {} · 대상 {}대 (Windows {} / macOS {}) · PC별 최신 진단 결과 기준</div>",
         esc(generated_at), total, win, total - win
+    ));
+    h.push_str(&format!(
+        "<div class=\"meta\">판정: 각 PC 가 제출한 조회값을 생성 일시의 아래 기준으로 판정 (기준일은 PC별 진단 일시)<br>판정 기준: {}</div>",
+        esc(basis)
     ));
 
     h.push_str("<div class=\"tiles\">");
