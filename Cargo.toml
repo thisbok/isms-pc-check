@@ -1,0 +1,38 @@
+[package]
+name = "isms-pc-check"
+version = "1.0.0"
+edition = "2021"
+description = "ISMS-P 업무용 PC 보안 진단 도구 (클라이언트/관리자)"
+publish = false
+
+[workspace]
+members = [".", "apps/client/src-tauri", "apps/admin/src-tauri"]
+default-members = ["."]
+
+[[bin]]
+name = "isms-client"
+path = "src/bin/isms-client.rs"
+
+[[bin]]
+name = "isms-admin"
+path = "src/bin/isms-admin.rs"
+
+[dependencies]
+age = "0.13"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+native-tls = "0.2"
+rusty-s3 = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
+url = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

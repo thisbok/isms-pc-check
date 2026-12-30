@@ -1,0 +1,17 @@
+[package]
+name = "isms-client-app"
+version = "1.0.0"
+edition = "2021"
+description = "ISMS-P 업무용 PC 보안 진단 (클라이언트 앱)"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+isms-pc-check = { path = "../../.." }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

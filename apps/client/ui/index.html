@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ISMS-P 업무용 PC 보안 진단</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>업무용 PC 보안 진단</h1>
+  <div class="sub">진단은 PC 의 보안 설정을 조회만 합니다. 설정은 아래 '취약점 조치' 에서 직접 고른 항목만 바뀌며, 외부로 전송하지 않습니다.</div>
+
+  <section class="card">
+    <div class="row">
+      <div class="field"><label for="name">사용자 이름</label><input id="name" type="text" autocomplete="off" placeholder="홍길동"></div>
+      <div class="field"><label for="email">이메일</label><input id="email" type="email" autocomplete="off" placeholder="hong@example.com"></div>
+      <button id="run" class="primary">진단 시작</button>
+    </div>
+    <div id="progress" class="msg info" hidden><span class="spinner"></span>PC 보안 설정을 진단하고 있습니다. 최대 1분 정도 걸릴 수 있습니다.</div>
+    <div id="error" class="msg err" hidden></div>
+  </section>
+
+  <section id="result" hidden>
+    <h2>진단 PC</h2>
+    <div class="card flush">
+      <dl class="info" id="device"></dl>
+      <div class="row gap-top">
+        <div class="field narrow">
+          <label for="ip">IP 주소 (자동 탐지 — 다르면 고쳐 주세요)</label>
+          <input id="ip" type="text" list="ips" autocomplete="off">
+          <datalist id="ips"></datalist>
+        </div>
+      </div>
+      <div id="adminNote" class="note" hidden>관리자 권한 없이 실행되어 일부 항목이 '수동' 으로 기록됩니다. 앱을 우클릭해 '관리자 권한으로 실행' 하면 더 정확합니다.</div>
+    </div>
+
+    <div class="tiles" id="tiles"></div>
+
+    <h2>진단 결과</h2>
+    <div class="card flush list" id="items"></div>
+
+    <section id="fix" hidden>
+      <h2>취약점 조치</h2>
+      <div class="card flush">
+        <div id="autoBox" hidden>
+          <div class="sub">프로그램이 바로 조치할 수 있는 항목입니다. 조치할 항목을 고르세요.</div>
+          <div id="autoList" class="actions"></div>
+          <div class="toolbar">
+            <button id="fixRun" class="primary">선택 항목 조치</button>
+            <span class="sub" id="fixCount"></span>
+          </div>
+          <div id="fixConfirm" class="msg warn" hidden>
+            <div id="fixConfirmText"></div>
+            <div class="toolbar">
+              <button id="fixGo" class="primary">조치 실행</button>
+              <button id="fixCancel">취소</button>
+            </div>
+          </div>
+          <div id="fixProgress" class="msg info" hidden><span class="spinner"></span>조치 후 다시 진단하고 있습니다. 관리자 권한 승인 창이 뜨면 승인해 주세요.</div>
+        </div>
+        <div id="fixMsg" class="msg" hidden></div>
+        <div id="guideBox" hidden>
+          <h3>직접 조치가 필요한 항목</h3>
+          <div id="guideList" class="actions"></div>
+        </div>
+        <div id="logBox" hidden>
+          <h3>조치 이력</h3>
+          <div class="wrap"><table>
+            <thead><tr><th>코드</th><th>항목</th><th>조치 내용</th><th>조치 전</th><th>조치 후</th></tr></thead>
+            <tbody id="logList"></tbody>
+          </table></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="toolbar">
+      <button id="save" class="primary">결과 파일 저장</button>
+      <button id="reveal" hidden>저장한 파일 보기</button>
+    </div>
+    <div id="saved" class="msg ok" hidden></div>
+  </section>
+</main>
+<script src="main.js"></script>
+</body>
+</html>

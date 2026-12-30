@@ -1,0 +1,16 @@
+/target/
+/dist/
+/results/
+node_modules/
+gen/
+# 실제 설정 파일에는 버킷/자격증명이 들어갈 수 있으므로 커밋하지 않는다
+isms-pc-check.toml
+.DS_Store
+._*
+*.tmp
+*.bak
+.idea/
+.vscode/
+# 암호화 개인키와 실제 설정은 커밋하지 않습니다
+isms-admin.key
+*.key

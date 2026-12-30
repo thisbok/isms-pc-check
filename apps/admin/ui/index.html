@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ISMS-P PC 보안 진단 - 관리자</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>업무용 PC 보안 진단 취합</h1>
+  <div class="sub selectable" id="meta"></div>
+
+  <div class="toolbar">
+    <button id="importFiles" class="primary">결과 파일 가져오기</button>
+    <button id="importFolder">폴더 가져오기</button>
+    <button id="report">보고서 생성</button>
+    <button id="openDir">결과 폴더 열기</button>
+    <span class="spacer"></span>
+    <label class="check"><input id="all" type="checkbox"> 전체 이력 보기</label>
+    <button id="s3push">S3 보관</button>
+    <button id="s3pull">S3 내려받기</button>
+  </div>
+  <div id="msg" class="msg" hidden></div>
+
+  <div id="empty" class="empty" hidden>
+    아직 가져온 진단 결과가 없습니다.<br>
+    임직원에게 제출받은 <b>PC_Result_*.json</b> / <b>.json.age</b> 파일이나 폴더를 이 창에 끌어다 놓으세요.
+  </div>
+
+  <section id="content" hidden>
+    <div class="tiles" id="tiles"></div>
+
+    <h2>항목별 현황</h2>
+    <div class="wrap"><table>
+      <thead><tr><th>코드</th><th>KISA</th><th>분류</th><th>점검 항목</th><th>ISMS-P</th><th class="num">양호</th><th class="num">취약</th><th class="num">수동</th><th class="num">해당없음</th><th>취약 비율</th></tr></thead>
+      <tbody id="byItem"></tbody>
+    </table></div>
+
+    <div class="toolbar">
+      <h2 class="inline">PC별 결과</h2>
+      <span class="spacer"></span>
+      <label class="check"><input id="onlyFail" type="checkbox"> 취약 보유 PC 만</label>
+      <input id="search" class="search" type="search" placeholder="이름, 이메일, 호스트명, IP 검색">
+    </div>
+    <div class="wrap gap-top"><table>
+      <thead><tr><th>사용자</th><th>이메일</th><th>호스트명</th><th>IP</th><th>OS</th><th>진단 일시</th><th class="num">양호</th><th class="num">취약</th><th class="num">수동</th><th class="num">점수</th><th>취약 항목</th></tr></thead>
+      <tbody id="byPc"></tbody>
+    </table></div>
+    <div class="note">행을 클릭하면 항목별 현황과 조치 방법이 펼쳐집니다.</div>
+  </section>
+
+  <h2>설정</h2>
+  <div class="card flush">
+    <dl class="info selectable" id="settings"></dl>
+    <div class="toolbar">
+      <button id="openConfig">설정 폴더 열기</button>
+      <button id="keygen" hidden>암호화 키 만들기</button>
+      <button id="copyKey" hidden>공개키 복사</button>
+    </div>
+    <div class="note">결과 파일 암호화: 공개키를 클라이언트 설정의 [encryption] recipient 에 넣어 배포하면 결과가 암호화되어 저장됩니다. 개인키(isms-admin.key)는 이 PC 에만 두고 반드시 백업하세요. 잃으면 암호화된 결과를 복구할 수 없습니다.</div>
+    <div class="note">S3 보관을 쓰려면 설정 폴더에 isms-pc-check.toml 을 두고 [s3] bucket 을 지정하세요. 자격증명은 이 PC 에만 보관합니다.</div>
+  </div>
+</main>
+<script src="main.js"></script>
+</body>
+</html>
