@@ -6,17 +6,20 @@ Rust 와 Tauri 로 만든 데스크톱 앱과 콘솔 프로그램을 제공하�
 
 > PC 취약점 점검 스크립트를 PC 마다 돌리고 결과 파일을 엑셀로 옮겨 적는 일을 줄이기 위해 만들었습니다.
 
-[상세 사용 설명서](docs/manual.md) · [진단 항목](#진단-항목-24개) · [빠른 시작](#빠른-시작) · [English](#english)
+[상세 사용 설명서](docs/manual.md) · [내려받기](https://github.com/thisbok/isms-pc-check/releases/latest) · [진단 항목](#진단-항목) · [빠른 시작](#빠른-시작) · [English](#english)
 
 ## 무엇을 해 주나요
 
 | | |
 |---|---|
-| **PC 보안 점검 자동화** | 패스워드 정책, 화면보호기, 방화벽, 백신, 보안 패치, 디스크 암호화 등 24개 항목을 양호/취약/수동/해당없음으로 판정 |
+| **PC 보안 점검 자동화** | 패스워드 정책, 화면보호기, 방화벽, 백신, 보안 패치, 디스크 암호화 등 KISA 기준 24개 항목과 내규용 추가 13개 항목을 양호/취약/수동/해당없음으로 판정 |
 | **Windows · macOS 공통 결과** | 두 OS 를 같은 항목 코드와 같은 JSON 형식으로 기록. ISMS-P 인증기준 번호와 KISA PC 항목 코드(PC-01~PC-18) 병기 |
 | **진단 대상 식별** | 사용자 이름·이메일을 입력받고 IP, 호스트명, MAC, 일련번호, OS 버전을 함께 기록 |
 | **취약점 조치** | 사용자가 고른 항목만 관리자 권한 승인 후 자동 조치하고, 재진단으로 결과를 확인해 조치 이력을 남김 |
-| **관리자 취합·보고서** | 제출받은 결과를 모아 PC 별·항목별 현황, `summary.csv`, `items.csv`, `report.html` 생성. S3 보관 지원 |
+| **관리자 취합·보고서** | 제출받은 결과를 모아 PC 별·항목별 현황, `summary.csv`, `items.csv`, `report.html` 생성. 보고서는 만들 때마다 이력으로 보관 |
+| **관리자가 판정** | 클라이언트는 설정값을 조회해 제출하고 관리자 앱이 판정. 기준을 바꾸면 이미 받은 결과도 다시 판정 |
+| **소프트웨어 관리** | 비인가 프로그램, 필수 보안 프로그램, 프로그램별 최소 버전을 관리자 앱에서 관리하고 PC 별 전체 설치 프로그램 조회 |
+| **보관** | 결과와 보고서를 암호화된 채 S3 에 보관(관리자 앱에서만 업로드). 결과 보관 이동·삭제 이력 기록 |
 | **결과 파일 암호화** | 관리자 공개키로 암호화(age, 양자 내성 하이브리드 키). 임직원 PC 에는 자격증명이 없고 어디에도 자동 전송하지 않음 |
 
 ## 구성
@@ -31,7 +34,9 @@ Rust 와 Tauri 로 만든 데스크톱 앱과 콘솔 프로그램을 제공하�
 ISMS PC Check ─▶ PC_Result_*.json.age ─(제출)─▶ ISMS PC Check Admin ─▶ CSV / HTML 보고서, S3 보관
 ```
 
-## 진단 항목 (24개)
+## 진단 항목
+
+### KISA·ISMS-P 기준 항목 (24개)
 
 | 코드 | KISA | 항목 | ISMS-P |
 |---|---|---|---|
@@ -61,9 +66,39 @@ ISMS PC Check ─▶ PC_Result_*.json.age ─(제출)─▶ ISMS PC Check Admin 
 | PC-24 | PC-14 | 백신 실시간 감시 | 2.10.9 |
 
 PC-18~23 은 Windows 전용 항목이며 macOS 에서는 `해당없음` 으로 기록됩니다.
-판정 기준값(패스워드 사용 기간, 화면 잠금 시간, 감시할 소프트웨어 등)은 설정 파일로 조정할 수 있습니다.
+판정 기준값(패스워드 사용 기간, 화면 잠금 시간, 감시할 소프트웨어 등)은 관리자 앱의 `판정 기준` 탭이나 설정 파일로 조정할 수 있습니다.
+
+### 내규용 추가 항목 (13개)
+
+KISA 항목에는 없지만 조직 내규로 관리할 만한 항목입니다. 관리자 앱 `판정 기준` 탭에서 한꺼번에 끌 수 있습니다 (`internal_checks = false`).
+
+| 코드 | 항목 | Windows | macOS | 판정 |
+|---|---|---|---|---|
+| IN-01 | 필수 보안 프로그램 설치 | O | O | 지정한 프로그램이 없으면 취약 |
+| IN-02 | 주요 프로그램 최소 버전 | O | O | 기준보다 낮으면 취약 |
+| IN-03 | 패스워드 없는 로컬 계정 | O | - | 암호 없이 쓸 수 있는 계정이 있으면 취약 |
+| IN-04 | 취약한 공유 프로토콜(SMBv1) 사용 | O | - | 사용 중이면 취약 |
+| IN-05 | 근거리·무선 공유 통제 (근거리 공유, AirDrop, 핫스팟) | O | O | 모든 사용자에게 열려 있으면 취약 |
+| IN-06 | 개인 클라우드 동기화 | O | O | 발견되면 수동 확인 |
+| IN-07 | 이동식 저장매체 쓰기 통제 | O | - | 차단 정책이 없으면 수동 확인 |
+| IN-08 | 부팅 보안 (Secure Boot, 서명된 시스템 볼륨) | O | O | 꺼져 있으면 취약 |
+| IN-09 | Office 매크로 실행 통제 | O | O | 모든 매크로 허용이면 취약 |
+| IN-10 | 이름 확인 프로토콜(LLMNR·NetBIOS) 사용 | O | - | 사용 중이면 수동 확인 |
+| IN-11 | 중앙 관리(도메인·MDM) 등록 | O | O | 미등록이면 수동 확인 |
+| IN-12 | 시간 동기화 | O | - | 동기화가 꺼져 있으면 취약 |
+| IN-13 | 보안 이벤트 로그 보존 | O | - | 최대 크기가 기준보다 작으면 취약 |
+
+IN-01, IN-02 는 관리자 앱 `소프트웨어` 탭에서 기준을 지정했을 때만 판정하고, 기준이 없으면 `해당없음` 입니다.
+자동 시작 항목과 브라우저 확장 프로그램 목록도 함께 수집해 관리자 앱에서 볼 수 있습니다 (판정 없음).
 
 ## 빠른 시작
+
+### 내려받아 쓰기
+
+[릴리스 페이지](https://github.com/thisbok/isms-pc-check/releases/latest)에서 macOS(dmg)와 Windows(설치 파일)용 앱, 콘솔판을 받을 수 있습니다. 설치 파일은 코드 서명되어 있지 않아 OS 경고가 뜰 수 있습니다.
+
+> 릴리스의 클라이언트에는 이 저장소 관리자의 암호화 공개키가 내장되어 있습니다. 그대로 쓰면 결과 파일을 여러분의 관리자 앱에서 열 수 없습니다.
+> 관리자 앱에서 암호화 키를 만든 뒤 `설정` 탭에서 내보낸 판정 기준 파일을 클라이언트에 불러오거나, 자기 공개키로 직접 빌드하세요.
 
 ### 직접 빌드
 
@@ -78,6 +113,7 @@ cargo build --release          # target/release/isms-client, isms-admin
 
 # 데스크톱 앱 (Tauri v2)
 cd apps/client/src-tauri && npx @tauri-apps/cli@2 build
+cd ../../admin/src-tauri && npx @tauri-apps/cli@2 build
 ```
 
 ### 사용 흐름
@@ -98,7 +134,7 @@ isms-admin report                       # 4. summary.csv, items.csv, report.html
 ISMS_RECIPIENT="age1pq…" ISMS_DEFAULT_CONFIG=./company.toml cargo build --release
 ```
 
-이 저장소의 GitHub Actions 워크플로(`.github/workflows/release.yml`)가 macOS 유니버설 빌드와 Windows 빌드를 함께 만듭니다.
+이 저장소의 GitHub Actions 워크플로(`.github/workflows/release.yml`)가 macOS 유니버설 빌드와 Windows 빌드를 함께 만들고, `v*` 태그를 푸시하면 GitHub 릴리스로 게시합니다.
 자세한 절차는 [상세 사용 설명서](docs/manual.md)를 참고하세요.
 
 ## 보안 설계
@@ -106,12 +142,16 @@ ISMS_RECIPIENT="age1pq…" ISMS_DEFAULT_CONFIG=./company.toml cargo build --rele
 - **진단은 조회만** 합니다. PC 설정은 사용자가 조치 항목을 고르고 관리자 권한을 승인했을 때만 바뀝니다.
 - 클라이언트는 **네트워크로 아무것도 전송하지 않습니다.** 결과는 파일로만 저장되고 제출 경로는 조직이 정합니다.
 - 결과 파일은 관리자 **공개키로 암호화**되어 관리자 개인키로만 열 수 있습니다. 관리자 PC 와 S3 에도 암호화된 채 보관합니다.
+- **S3 업로드는 관리자 앱에서만** 합니다. 클라이언트와 판정 기준 파일에는 S3 설정이나 자격증명이 들어가지 않습니다. 보고서도 공개키로 암호화해서 올립니다.
+- 관리자 앱은 **비밀번호 잠금**을 지원합니다. 비밀번호를 설정하면 개인키 파일이 암호화되고, 일정 시간 쓰지 않으면 자동으로 잠깁니다.
 - 디스크 암호화, 공유 폴더·소프트웨어 삭제, OS 업데이트처럼 되돌리기 어렵거나 판단이 필요한 항목은 자동 조치하지 않고 설정 화면만 안내합니다.
 
 ## 현재 상태와 한계
 
 - macOS 에서 진단, 암호화, 취합, 보고서 생성을 실제로 실행해 확인했습니다.
-- Windows 판정 로직은 단위 테스트로 검증했고, Windows 실기기 검증은 진행 중입니다. 운영 배포 전에 테스트 PC 에서 먼저 확인하세요.
+- Windows 판정 로직은 단위 테스트로 검증했고, 조회 스크립트는 GitHub Actions 의 Windows 가상 머신에서 실행해 확인했습니다. 실제 업무용 Windows PC 에서의 검증은 진행 중이니 운영 배포 전에 테스트 PC 에서 먼저 확인하세요.
+- S3 보관 기능은 실제 버킷으로 충분히 검증하지 못했습니다.
+- 결과 파일에는 제출자 서명이 없습니다. 제출 경로(메일, 공유 폴더 등)의 신뢰는 조직이 관리해야 합니다.
 - KISA 항목 매핑과 기준은 2026년 상세가이드를 참고해 작성했습니다. 심사 증적으로 쓰기 전에 **공식 가이드 원문과 대조**하세요.
 - 이 프로젝트는 KISA, 과학기술정보통신부, 개인정보보호위원회와 관련이 없는 비공식 도구이며, 진단 결과가 ISMS-P 인증 적합을 보증하지 않습니다.
 
@@ -137,10 +177,12 @@ macOS 는 일반 권한으로 진단됩니다. Windows 는 일반 권한에서�
 ## English
 
 **ISMS PC Check** is an open-source endpoint security compliance checker for **Windows and macOS** workstations, built with Rust and Tauri.
-It audits 24 hardening items (password policy, screen lock, firewall, antivirus, patch level, disk encryption, remote access, autorun and more) mapped to
+It audits 24 hardening items plus 13 optional internal-policy items (password policy, screen lock, firewall, antivirus, patch level, disk encryption, remote access, autorun and more) mapped to
 Korea's **ISMS-P** certification criteria and the **KISA** technical vulnerability assessment guide for PCs.
 An employee app runs the check, optionally remediates selected findings, and saves an encrypted JSON result (age, post-quantum hybrid keys).
-An admin app collects the results and produces CSV and HTML audit reports, with optional S3 archival.
+The client only collects settings; the admin app judges them, so changing the criteria re-evaluates results already collected.
+The admin app produces CSV and HTML audit reports with history, manages software allow/deny/minimum-version lists, supports a password lock, and can archive encrypted results and reports to S3.
+Prebuilt binaries are on the [releases page](https://github.com/thisbok/isms-pc-check/releases/latest).
 The documentation and UI are in Korean. Licensed under the MIT License.
 
 ---
