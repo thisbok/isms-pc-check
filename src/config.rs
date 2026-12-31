@@ -91,6 +91,10 @@ pub struct Policy {
     pub min_macos_major: i64,
     /// Windows 기본(관리) 공유(C$, ADMIN$)까지 제거 대상으로 볼지 여부 (KISA PC-04)
     pub check_default_shares: bool,
+    /// 내규용 추가 항목(IN-01 ~ IN-13)을 판정에 포함할지 여부
+    pub internal_checks: bool,
+    /// 보안 이벤트 로그 최소 크기 KB (IN-13, Windows). Windows 기본값은 20480
+    pub min_security_log_kb: i64,
 }
 
 impl Default for Policy {
@@ -103,6 +107,8 @@ impl Default for Policy {
             patch_max_age_days: 60,
             min_macos_major: 15,
             check_default_shares: true,
+            internal_checks: true,
+            min_security_log_kb: 20480,
         }
     }
 }
@@ -121,6 +127,10 @@ pub struct Software {
     /// 가이드 목록 중 최신 Windows 동작에 필수인 서비스(DHCP Client, DNS Client,
     /// Cryptographic Services, Automatic Updates, Print Spooler 등)는 기본 목록에서 제외했다.
     pub unnecessary_services: Vec<String>,
+    /// 반드시 설치되어 있어야 하는 보안 프로그램 키워드 (IN-01). 비어 있으면 판정하지 않는다.
+    pub required_keywords: Vec<String>,
+    /// 프로그램별 최소 버전 (IN-02). 키 = 프로그램 이름 키워드, 값 = 최소 버전 (예: "Google Chrome" = "131.0")
+    pub min_versions: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Software {
@@ -143,6 +153,8 @@ impl Default for Software {
             watch_add: Vec::new(),
             watch_exclude: Vec::new(),
             unnecessary_services: services.iter().map(|s| s.to_string()).collect(),
+            required_keywords: Vec::new(),
+            min_versions: Default::default(),
         }
     }
 }

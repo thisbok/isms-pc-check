@@ -6,6 +6,7 @@
 use crate::config::{Policy, Software};
 use crate::model::{CheckItem, Device, Report, Summary, Verdict};
 
+pub mod internal;
 pub mod macos;
 pub mod windows;
 
@@ -86,6 +87,33 @@ fn spec(code: &str, p: &Policy) -> (&'static str, &'static str, &'static str, &'
             "원격 지원이 '사용 안 함' 으로 설정된 경우 양호".into()),
         "PC-24" => ("보안관리", "백신 실시간 감시 활성화", "2.10.9", "PC-14",
             "설치된 백신의 실시간 감시 기능이 활성화된 경우 양호".into()),
+        // ---- 내규용 추가 항목 (ISMS-P/KISA 가이드에는 없는 항목) ----
+        "IN-01" => ("내규", "필수 보안 프로그램 설치", "2.10.6", "-",
+            "사내 지정 필수 보안 프로그램이 모두 설치된 경우 양호".into()),
+        "IN-02" => ("내규", "주요 프로그램 최소 버전", "2.10.8", "-",
+            "기준을 지정한 프로그램이 모두 기준 버전 이상인 경우 양호".into()),
+        "IN-03" => ("내규", "패스워드 없는 로컬 계정", "2.5.4", "-",
+            "사용 중인 로컬 계정이 모두 패스워드를 요구하는 경우 양호".into()),
+        "IN-04" => ("내규", "취약한 공유 프로토콜(SMBv1) 사용", "2.10.6", "-",
+            "SMBv1 서버·클라이언트가 사용되지 않는 경우 양호".into()),
+        "IN-05" => ("내규", "근거리·무선 공유 통제", "2.10.6", "-",
+            "근거리 공유(AirDrop)가 모든 사용자에게 열려 있지 않고 인터넷 공유·핫스팟을 쓰지 않는 경우 양호".into()),
+        "IN-06" => ("내규", "개인 클라우드 동기화", "2.10.6", "-",
+            "개인 클라우드 동기화(개인 OneDrive·iCloud 문서 동기화·Dropbox 등)를 쓰지 않는 경우 양호 (수동 확인)".into()),
+        "IN-07" => ("내규", "이동식 저장매체 쓰기 통제", "2.10.7", "-",
+            "이동식 저장매체 쓰기가 OS 정책으로 차단된 경우 양호 (매체제어 솔루션 사용 시 수동 확인)".into()),
+        "IN-08" => ("내규", "부팅 보안", "2.10.6", "-",
+            "보안 부팅(Windows Secure Boot / macOS 서명된 시스템 볼륨)이 켜져 있는 경우 양호".into()),
+        "IN-09" => ("내규", "Office 매크로 실행 통제", "2.10.9", "-",
+            "모든 매크로를 허용하지 않고 인터넷에서 받은 문서의 매크로가 차단되는 경우 양호".into()),
+        "IN-10" => ("내규", "이름 확인 프로토콜(LLMNR·NetBIOS) 사용", "2.10.6", "-",
+            "LLMNR 과 NetBIOS over TCP/IP 를 사용하지 않는 경우 양호 (수동 확인)".into()),
+        "IN-11" => ("내규", "중앙 관리(도메인·MDM) 등록", "2.10.6", "-",
+            "사내 도메인 또는 단말 관리(MDM)에 등록된 경우 양호 (수동 확인)".into()),
+        "IN-12" => ("내규", "시간 동기화", "2.9.6", "-",
+            "시스템 시간이 자동으로 동기화되는 경우 양호".into()),
+        "IN-13" => ("내규", "보안 이벤트 로그 보존", "2.9.4", "-",
+            format!("보안 이벤트 로그 최대 크기가 {} KB 이상인 경우 양호", p.min_security_log_kb)),
         _ => ("기타", "미정의 항목", "-", "-", String::new()),
     }
 }
@@ -151,19 +179,27 @@ pub(crate) fn software_item(p: &Policy, names: &[String], sw: &Software) -> Chec
 /// 조회값을 판정한다 (시스템을 조회하지 않는다). 지원하지 않는 OS 면 None.
 /// `today` 는 패치 경과 일수·지원 종료일 계산의 기준일이다.
 pub fn evaluate(os_family: &str, facts: &serde_json::Value, policy: &Policy, software: &Software, today: chrono::NaiveDate) -> Option<Vec<CheckItem>> {
-    match os_family {
-        "windows" => Some(windows::evaluate_items(facts, policy, software, today)),
+    let mut items = match os_family {
+        "windows" => windows::evaluate_items(facts, policy, software, today),
         "macos" => {
-            let facts: macos::Facts = serde_json::from_value(facts.clone()).unwrap_or_default();
-            Some(macos::evaluate(&facts, policy, software))
+            let typed: macos::Facts = serde_json::from_value(facts.clone()).unwrap_or_default();
+            macos::evaluate(&typed, policy, software)
         }
-        _ => None,
+        _ => return None,
+    };
+    if policy.internal_checks {
+        items.extend(internal::evaluate(os_family, facts, policy, software));
     }
+    Some(items)
 }
 
 /// 관리자용: 결과에 실린 조회값을 **현재** 판정 기준으로 다시 판정해 `items` 와 `summary` 를 바꾼다.
 /// 기준일은 진단 일시이므로 언제 다시 판정해도 결과가 같다.
+/// 조회값이 없는 결과(이전 형식 1.0)는 다시 판정할 수 없으므로 진단 당시 클라이언트의 판정을 그대로 둔다.
 pub fn rejudge(report: &mut Report, policy: &Policy, software: &Software) {
+    if !report.facts.is_object() {
+        return;
+    }
     let today = report
         .diagnosed_at
         .get(..10)
@@ -205,7 +241,15 @@ mod tests {
         sw.watch_exclude = vec!["KakaoTalk".into()];
         rejudge(&mut r, &policy, &sw);
         assert_eq!((result(&r, "PC-06"), result(&r, "PC-17")), (Verdict::Fail, Verdict::Pass));
-        assert_eq!(r.summary.total, 24);
+        assert_eq!(r.summary.total, 24 + internal::CODES.len());
+
+        // 조회값이 없는 이전 형식(1.0)의 결과도 읽을 수 있고, 진단 당시 판정을 그대로 둔다
+        let mut old: serde_json::Value = serde_json::to_value(&r).unwrap();
+        old.as_object_mut().unwrap().remove("facts");
+        let mut old: Report = serde_json::from_value(old).unwrap();
+        let before: Vec<Verdict> = old.items.iter().map(|i| i.result).collect();
+        rejudge(&mut old, &Policy { screen_lock_seconds: 60, ..Policy::default() }, &Software::default());
+        assert_eq!(old.items.iter().map(|i| i.result).collect::<Vec<_>>(), before);
 
         // Dropbox 추가 → 수동 확인
         sw.watch_add = vec!["dropbox".into()];

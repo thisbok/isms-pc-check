@@ -3,6 +3,7 @@ name = "isms-pc-check"
 version = "1.0.0"
 edition = "2021"
 description = "ISMS-P 업무용 PC 보안 진단 도구 (클라이언트/관리자)"
+license = "MIT"
 publish = false
 
 [workspace]

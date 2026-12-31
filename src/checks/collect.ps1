@@ -289,4 +289,137 @@ foreach ($path in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
 $names += @(Get-AppxPackage | ForEach-Object { "$($_.Name)" })
 $f.installed_software = @($names | Sort-Object -Unique)
 
+# --- extra facts for the internal-rule items (IN-xx) ------------------------------------
+$x = [ordered]@{}
+$vers = @()
+foreach ($path in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                  "$hku\Software\Microsoft\Windows\CurrentVersion\Uninstall\*") {
+    foreach ($e in @(Get-ItemProperty $path | Where-Object { $_.DisplayName -and $_.DisplayVersion })) {
+        $vers += [ordered]@{ name = "$($e.DisplayName)"; version = "$($e.DisplayVersion)" }
+    }
+}
+$x.software_versions = @($vers)
+
+$accts = @()
+foreach ($u in @(Get-LocalUser)) {
+    $accts += [ordered]@{ name = "$($u.Name)"; enabled = [bool]$u.Enabled; password_required = [bool]$u.PasswordRequired }
+}
+$x.local_accounts = @($accts)
+
+$smb10 = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10'
+$x.smb1_server = "$($lm.SMB1)"
+$x.smb1_client_start = "$($smb10.Start)"
+
+$cdp = Get-ItemProperty "$hku\Software\Microsoft\Windows\CurrentVersion\CDP"
+$hs = Get-Service -Name icssvc
+$ics = Get-Service -Name SharedAccess
+$x.near_share = "$($cdp.NearShareChannelUserAuthzPolicy)"
+$x.hotspot_service = if ($hs) { "$($hs.Status)" } else { '' }
+$x.ics_service = if ($ics) { "$($ics.Status)" } else { '' }
+
+$od = Get-ItemProperty "$hku\Software\Microsoft\OneDrive\Accounts\Personal"
+$x.onedrive_personal = "$($od.UserEmail)"
+
+$usb = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR'
+$rs = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices'
+$rsDisk = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}'
+$x.usbstor_start = "$($usb.Start)"
+$x.removable_deny_all = "$($rs.Deny_All)"
+$x.removable_deny_write = "$($rsDisk.Deny_Write)"
+
+$sb = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State'
+$x.secure_boot = "$($sb.UEFISecureBootEnabled)"
+# Office macro policy / user setting per app (16.0 = Office 2016 and later, incl. Microsoft 365)
+$macro = @()
+foreach ($app in 'Word', 'Excel', 'PowerPoint') {
+    $polKey = "$hku\Software\Policies\Microsoft\Office\16.0\$app\Security"
+    $usrKey = "$hku\Software\Microsoft\Office\16.0\$app\Security"
+    if (-not (Test-Path "$hku\Software\Microsoft\Office\16.0\$app")) { continue }
+    $mp1 = Get-ItemProperty $polKey
+    $mu1 = Get-ItemProperty $usrKey
+    $macro += [ordered]@{
+        app            = $app
+        vba_warnings   = if ("$($mp1.VBAWarnings)" -ne '') { "$($mp1.VBAWarnings)" } else { "$($mu1.VBAWarnings)" }
+        block_internet = "$($mp1.blockcontentexecutionfrominternet)"
+    }
+}
+$x.office_macro = @($macro)
+
+$dns = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient'
+$x.llmnr_enable_multicast = "$($dns.EnableMulticast)"
+$nb = @()
+foreach ($i in @(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\Tcpip_*')) {
+    if ($null -ne $i.NetbiosOptions) { $nb += [int]$i.NetbiosOptions }
+}
+$x.netbios_options = @($nb)
+
+$x.domain_joined = if ($cs.PartOfDomain) { 'YES' } else { 'NO' }
+$x.azure_ad_joined = ''
+$x.mdm_url = ''
+foreach ($line in @(dsregcmd /status 2>$null)) {
+    if ($line -match '^\s*AzureAdJoined\s*:\s*(\S+)') { $x.azure_ad_joined = $Matches[1] }
+    if ($line -match '^\s*MdmUrl\s*:\s*(\S+)') { $x.mdm_url = $Matches[1] }
+}
+
+$w32 = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters'
+$w32svc = Get-Service -Name W32Time
+$x.w32time_type = "$($w32.Type)"
+$x.w32time_start = if ($w32svc) { "$($w32svc.StartType)" } else { '' }
+
+$evSec = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Security'
+$evSecPol = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog\Security'
+$evSvc = Get-Service -Name EventLog
+# policy value is in KB, the service value is in bytes
+$x.security_log_max_bytes = if ("$($evSecPol.MaxSize)" -ne '') { "$([int64]$evSecPol.MaxSize * 1024)" } else { "$($evSec.MaxSize)" }
+$x.eventlog_service = if ($evSvc) { "$($evSvc.Status)" } else { '' }
+
+# inventory only (not judged): auto-start entries and browser extensions
+$start = @()
+foreach ($rk in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
+                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
+                "$hku\Software\Microsoft\Windows\CurrentVersion\Run") {
+    $rp = Get-ItemProperty $rk
+    if ($rp) {
+        foreach ($pr in $rp.PSObject.Properties) {
+            if ($pr.Name -notlike 'PS*') { $start += "Run: $($pr.Name) = $($pr.Value)" }
+        }
+    }
+}
+$profileDir = if ($cs.UserName) { "$env:SystemDrive\Users\$shortUser" } else { "$env:USERPROFILE" }
+foreach ($sd in "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup",
+                "$profileDir\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup") {
+    foreach ($it in @(Get-ChildItem -Path $sd -File)) {
+        if ($it.Name -ne 'desktop.ini') { $start += "Startup: $($it.Name)" }
+    }
+}
+$x.startup_items = @($start)
+
+$exts = @()
+foreach ($br in @(@('Chrome', 'Google\Chrome\User Data'), @('Edge', 'Microsoft\Edge\User Data'),
+                  @('Brave', 'BraveSoftware\Brave-Browser\User Data'), @('Whale', 'Naver\Naver Whale\User Data'))) {
+    $root = "$profileDir\AppData\Local\$($br[1])"
+    foreach ($ed in @(Get-ChildItem -Path "$root\*\Extensions\*" -Directory)) {
+        $vd = Get-ChildItem -Path $ed.FullName -Directory | Sort-Object Name -Descending | Select-Object -First 1
+        if (-not $vd) { continue }
+        $name = ''
+        try {
+            $mf = Get-Content -LiteralPath "$($vd.FullName)\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+            $name = "$($mf.name)"
+            if ($name -match '^__MSG_(.+)__$') {
+                $key = $Matches[1]
+                $loc = if ($mf.default_locale) { "$($mf.default_locale)" } else { 'en' }
+                $msg = Get-Content -LiteralPath "$($vd.FullName)\_locales\$loc\messages.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+                $hit = $msg.PSObject.Properties | Where-Object { $_.Name -ieq $key } | Select-Object -First 1
+                $name = if ($hit) { "$($hit.Value.message)" } else { '' }
+            }
+        } catch {}
+        if (-not $name) { $name = '(unknown)' }
+        $exts += "$($br[0]): $name ($($ed.Name))"
+    }
+}
+$x.browser_extensions = @($exts | Sort-Object -Unique)
+
+$f.extra = $x
+
 $f | ConvertTo-Json -Depth 6 -Compress

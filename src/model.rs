@@ -121,7 +121,8 @@ pub struct Report {
     pub summary: Summary,
     pub items: Vec<CheckItem>,
     /// 진단 시점의 조회값 원본 (OS 별 형식). 관리자가 취합할 때 이 값을 현재 판정 기준으로 다시 판정한다.
-    /// `items` 는 진단 당시 클라이언트가 판정한 값이다.
+    /// `items` 는 진단 당시 클라이언트가 판정한 값이다. 조회값을 싣지 않던 이전 형식(1.0)의 결과에는 없다.
+    #[serde(default)]
     pub facts: serde_json::Value,
     /// 이 프로그램으로 수행한 조치 이력 (없으면 생략). items 는 조치 후 재진단 결과이다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

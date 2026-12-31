@@ -64,7 +64,11 @@ pub fn diagnose(p: &Policy, sw: &Software) -> anyhow::Result<Diagnosis> {
         }
     };
     let facts: Value = serde_json::from_str(json).context("진단 정보(JSON) 해석 실패")?;
-    Ok(evaluate(&facts, p, sw, chrono::Local::now().date_naive()))
+    let mut diagnosis = evaluate(&facts, p, sw, chrono::Local::now().date_naive());
+    if p.internal_checks {
+        diagnosis.items.extend(super::internal::evaluate("windows", &facts, p, sw));
+    }
+    Ok(diagnosis)
 }
 
 // ---------------------------------------------------------------------------

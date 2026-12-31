@@ -129,6 +129,11 @@ macOS 는 일반 권한으로 진단됩니다. Windows 는 일반 권한에서�
 **결과 파일에는 어떤 개인정보가 들어가나요?**
 이름, 이메일, IP·MAC 주소, 호스트명, 일련번호, 로그인 계정명과 PC 별 취약 항목입니다. 그래서 암호화 저장을 기본 배포 방식으로 권장합니다.
 
+## 라이선스
+
+[MIT License](LICENSE) 로 공개합니다. 자유롭게 사용·수정·배포할 수 있고, 프로그램은 어떠한 보증도 없이 "있는 그대로" 제공됩니다.
+보안 취약점은 공개 이슈 대신 [SECURITY.md](SECURITY.md) 의 방법으로 알려 주세요.
+
 ## English
 
 **ISMS PC Check** is an open-source endpoint security compliance checker for **Windows and macOS** workstations, built with Rust and Tauri.
@@ -136,7 +141,7 @@ It audits 24 hardening items (password policy, screen lock, firewall, antivirus,
 Korea's **ISMS-P** certification criteria and the **KISA** technical vulnerability assessment guide for PCs.
 An employee app runs the check, optionally remediates selected findings, and saves an encrypted JSON result (age, post-quantum hybrid keys).
 An admin app collects the results and produces CSV and HTML audit reports, with optional S3 archival.
-The documentation and UI are in Korean.
+The documentation and UI are in Korean. Licensed under the MIT License.
 
 ---
 

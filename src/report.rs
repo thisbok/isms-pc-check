@@ -28,10 +28,17 @@ pub struct Written {
 pub fn basis(p: &Policy, sw: &Software) -> String {
     let list = |v: &[String]| if v.is_empty() { "없음".to_string() } else { v.join(", ") };
     format!(
-        "패스워드 최대 사용 {}일 · 최소 길이 {}자 · 계정 잠금 {}회 · 화면 잠금 {}분 · 보안패치 {}일 이내 · macOS {} 이상 · 기본 공유 점검 {} · 비인가 소프트웨어 감시 {}개 (기본 목록에 추가: {} / 제외: {})",
+        "패스워드 최대 사용 {}일 · 최소 길이 {}자 · 계정 잠금 {}회 · 화면 잠금 {}분 · 보안패치 {}일 이내 · macOS {} 이상 · 기본 공유 점검 {} · 비인가 소프트웨어 감시 {}개 (기본 목록에 추가: {} / 제외: {}) · 내규 추가 항목 {}{}",
         p.max_password_age_days, p.min_password_length, p.lockout_threshold, p.screen_lock_seconds / 60, p.patch_max_age_days,
         p.min_macos_major, if p.check_default_shares { "함" } else { "안 함" },
-        sw.effective_keywords().len(), list(&sw.watch_add), list(&sw.watch_exclude)
+        sw.effective_keywords().len(), list(&sw.watch_add), list(&sw.watch_exclude),
+        if p.internal_checks { "포함" } else { "제외" },
+        if p.internal_checks {
+            let versions: Vec<String> = sw.min_versions.iter().map(|(k, v)| format!("{k} {v} 이상")).collect();
+            format!(" (필수 프로그램: {} / 최소 버전: {})", list(&sw.required_keywords), list(&versions))
+        } else {
+            String::new()
+        }
     )
 }
 

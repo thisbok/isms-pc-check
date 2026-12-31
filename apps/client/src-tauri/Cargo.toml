@@ -3,6 +3,7 @@ name = "isms-client-app"
 version = "1.0.0"
 edition = "2021"
 description = "ISMS-P 업무용 PC 보안 진단 (클라이언트 앱)"
+license = "MIT"
 publish = false
 
 [build-dependencies]

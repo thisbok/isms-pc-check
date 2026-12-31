@@ -44,6 +44,9 @@ pub fn save_local(report: &Report, dir: &Path, recipient: Option<&Recipient>) ->
     Ok((path, bytes))
 }
 
+/// 보고서를 보관하는 하위 경로 (<prefix>/_reports/<보고서 ID>/…). 결과 파일 목록에서는 제외한다.
+pub const REPORTS_DIR: &str = "_reports";
+
 /// 결과 파일 이름인지 (.json 또는 .json.age)
 pub fn is_result_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -177,14 +180,29 @@ impl S3Store {
         Ok(buf)
     }
 
-    /// 접두어 아래의 모든 결과 객체 키 (.json, .json.age)
+    /// 접두어 아래의 모든 결과 객체 키 (.json, .json.age). 보고서 보관 경로(_reports/)는 제외한다.
     pub fn list(&self) -> Result<Vec<String>> {
+        let reports = format!("{}/", self.sub_key(REPORTS_DIR));
+        Ok(self.list_prefix(&self.sub_key(""))?.into_iter().filter(|k| is_result_name(k) && !k.starts_with(&reports)).collect())
+    }
+
+    /// 보관 경로 아래의 객체 키: <prefix>/<path>
+    pub fn sub_key(&self, path: &str) -> String {
+        match (self.prefix.is_empty(), path.is_empty()) {
+            (true, _) => path.to_string(),
+            (false, true) => self.prefix.clone(),
+            (false, false) => format!("{}/{path}", self.prefix),
+        }
+    }
+
+    /// `dir`(객체 키 기준 폴더) 아래의 모든 객체 키
+    pub fn list_prefix(&self, dir: &str) -> Result<Vec<String>> {
         let mut keys = Vec::new();
         let mut token: Option<String> = None;
         loop {
             let mut action = self.bucket.list_objects_v2(Some(&self.creds));
-            if !self.prefix.is_empty() {
-                action.with_prefix(format!("{}/", self.prefix));
+            if !dir.is_empty() {
+                action.with_prefix(format!("{}/", dir.trim_end_matches('/')));
             }
             if let Some(t) = &token {
                 action.with_continuation_token(t.clone());
@@ -192,7 +210,7 @@ impl S3Store {
             let url = action.sign(SIGN_TTL);
             let body = self.agent.get(url.as_str()).call().map_err(http_err)?.into_string()?;
             let parsed = ListObjectsV2::parse_response(&body).map_err(|e| anyhow!("S3 목록 응답 해석 실패: {e}"))?;
-            keys.extend(parsed.contents.into_iter().map(|c| c.key).filter(|k| is_result_name(k)));
+            keys.extend(parsed.contents.into_iter().map(|c| c.key));
             match parsed.next_continuation_token {
                 Some(t) => token = Some(t),
                 None => break,

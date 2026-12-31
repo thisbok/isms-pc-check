@@ -68,13 +68,35 @@ pub fn load_identity(path: &Path) -> Result<Option<Identity>> {
     if !path.is_file() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(path).with_context(|| format!("키 파일을 읽을 수 없습니다: {}", path.display()))?;
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("AGE-SECRET-KEY-"))
-        .ok_or_else(|| anyhow!("키 파일에 개인키가 없습니다: {}", path.display()))?;
-    line.parse::<Identity>().map(Some).map_err(|e| anyhow!("키 파일 형식 오류: {e}"))
+    let bytes = std::fs::read(path).with_context(|| format!("키 파일을 읽을 수 없습니다: {}", path.display()))?;
+    if is_encrypted(&bytes) {
+        bail!("키 파일이 비밀번호로 잠겨 있습니다: {} (관리자 앱에서 잠금을 풀거나 `age -d` 로 복호화하세요)", path.display());
+    }
+    parse_identity(&String::from_utf8_lossy(&bytes)).map(Some).with_context(|| format!("키 파일: {}", path.display()))
+}
+
+/// 키 파일 내용(주석 + AGE-SECRET-KEY-… 한 줄)에서 개인키를 읽는다.
+pub fn parse_identity(text: &str) -> Result<Identity> {
+    let line = text.lines().map(str::trim).find(|l| l.starts_with("AGE-SECRET-KEY-")).ok_or_else(|| anyhow!("개인키가 없습니다"))?;
+    line.parse::<Identity>().map_err(|e| anyhow!("키 형식 오류: {e}"))
+}
+
+/// 비밀번호로 암호화한다 (age 형식, scrypt). 관리자 앱이 개인키 파일을 잠글 때 쓴다.
+/// 표준 age 형식이므로 `age -d 파일` 에 같은 비밀번호를 넣어도 풀린다.
+pub fn encrypt_with_passphrase(plain: &[u8], passphrase: &str) -> Result<Vec<u8>> {
+    let recipient = age::scrypt::Recipient::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    age::encrypt(&recipient, plain).map_err(|e| anyhow!("암호화 실패: {e}"))
+}
+
+/// 비밀번호가 틀리면 Err.
+pub fn decrypt_with_passphrase(cipher: &[u8], passphrase: &str) -> Result<Vec<u8>> {
+    let identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    age::decrypt(&identity, cipher).map_err(|_| anyhow!("비밀번호가 올바르지 않습니다."))
+}
+
+/// 개인키에 대응하는 공개키 (관리자 앱이 보고서를 암호화해 보관할 때 쓴다)
+pub fn recipient_of(identity: &Identity) -> Recipient {
+    identity.to_public()
 }
 
 pub fn public_key(identity: &Identity) -> String {
@@ -106,6 +128,16 @@ mod tests {
         let other = Identity::generate();
         assert!(decrypt(&enc, &other).is_err());
         assert!(parse_recipient("not-a-key").is_err());
+
+        // 비밀번호로 잠근 키 파일은 비밀번호 없이는 읽을 수 없다
+        let plain = std::fs::read(&key_path).unwrap();
+        let locked = encrypt_with_passphrase(&plain, "correct horse").unwrap();
+        assert!(is_encrypted(&locked));
+        assert!(decrypt_with_passphrase(&locked, "wrong").is_err());
+        let opened = decrypt_with_passphrase(&locked, "correct horse").unwrap();
+        assert_eq!(public_key(&parse_identity(&String::from_utf8(opened).unwrap()).unwrap()), public);
+        std::fs::write(&key_path, &locked).unwrap();
+        assert!(load_identity(&key_path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -79,6 +79,42 @@ pub struct Facts {
     pub gatekeeper_status: String,
     /// `dscl . -read /Groups/admin GroupMembership`
     pub admin_group: String,
+    /// 내규용 추가 항목(IN-xx)의 조회값. 이전 버전 클라이언트의 결과에는 없다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra: Option<Extra>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Extra {
+    /// com.apple.sharingd DiscoverableMode (Off / Contacts Only / Everyone)
+    pub airdrop_mode: String,
+    /// `defaults read /Library/Preferences/SystemConfiguration/com.apple.nat NAT`
+    pub internet_sharing: String,
+    /// com.apple.Bluetooth PrefKeyServicesEnabled
+    pub bluetooth_sharing: String,
+    /// com.apple.finder FXICloudDriveDesktop / FXICloudDriveDocuments
+    pub icloud_desktop: String,
+    pub icloud_documents: String,
+    /// `csrutil authenticated-root status`
+    pub authenticated_root: String,
+    /// 설치된 앱의 버전 (CFBundleShortVersionString)
+    pub software_versions: Vec<AppVersion>,
+    /// com.microsoft.office VisualBasicMacroExecutionState
+    pub office_macro_state: String,
+    /// `profiles status -type enrollment`
+    pub mdm_enrollment: String,
+    /// 자동 시작 항목 (LaunchAgents / LaunchDaemons 의 파일 이름). 판정하지 않고 현황만 싣는다.
+    pub startup_items: Vec<String>,
+    /// 브라우저 확장 ("브라우저: 이름 (ID)"). 판정하지 않고 현황만 싣는다.
+    pub browser_extensions: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct AppVersion {
+    pub name: String,
+    pub version: String,
 }
 
 /// /Library/Preferences/com.apple.SoftwareUpdate 의 값 (`defaults read` 출력 그대로, 키가 없으면 빈 값)
@@ -100,8 +136,12 @@ pub fn diagnose(p: &Policy, sw: &Software) -> Diagnosis {
     };
     let device = device_info(&ctx);
     let facts = collect(&ctx, &device);
-    let items = evaluate(&facts, p, sw);
-    Diagnosis { device, items, facts: serde_json::to_value(&facts).unwrap_or_default() }
+    let mut items = evaluate(&facts, p, sw);
+    let raw = serde_json::to_value(&facts).unwrap_or_default();
+    if p.internal_checks {
+        items.extend(super::internal::evaluate("macos", &raw, p, sw));
+    }
+    Diagnosis { device, items, facts: raw }
 }
 
 /// 조회만 한다. 판정은 하지 않는다.
@@ -144,6 +184,19 @@ fn collect(ctx: &Ctx, device: &Device) -> Facts {
         sip_status: run("csrutil", &["status"]),
         gatekeeper_status: run("spctl", &["--status"]),
         admin_group: run_out("dscl", &[".", "-read", "/Groups/admin", "GroupMembership"]),
+        extra: Some(Extra {
+            airdrop_mode: user_default(ctx, &["read", "com.apple.sharingd", "DiscoverableMode"]),
+            internet_sharing: run_out("defaults", &["read", "/Library/Preferences/SystemConfiguration/com.apple.nat", "NAT"]),
+            bluetooth_sharing: user_default(ctx, &["-currentHost", "read", "com.apple.Bluetooth", "PrefKeyServicesEnabled"]),
+            icloud_desktop: user_default(ctx, &["read", "com.apple.finder", "FXICloudDriveDesktop"]),
+            icloud_documents: user_default(ctx, &["read", "com.apple.finder", "FXICloudDriveDocuments"]),
+            authenticated_root: run("csrutil", &["authenticated-root", "status"]),
+            software_versions: app_versions(&ctx.user),
+            office_macro_state: user_default(ctx, &["read", "com.microsoft.office", "VisualBasicMacroExecutionState"]),
+            mdm_enrollment: run_out("profiles", &["status", "-type", "enrollment"]),
+            startup_items: startup_items(&ctx.user),
+            browser_extensions: browser_extensions(&ctx.user),
+        }),
     }
 }
 
@@ -514,6 +567,87 @@ fn listening_ports(lines: &[String]) -> Vec<u16> {
 }
 
 /// /Applications, ~/Applications (하위 1단계 폴더 포함)의 앱 이름
+/// 로그인 사용자의 `defaults` 값. 키가 없으면(오류 메시지가 나오면) 빈 값.
+fn user_default(ctx: &Ctx, args: &[&str]) -> String {
+    let out = ctx.user_cmd("defaults", args);
+    if out.contains("does not exist") || out.contains("not found") || out.contains("Could not find") { String::new() } else { out }
+}
+
+fn startup_items(user: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (label, dir) in [
+        ("LaunchDaemons", "/Library/LaunchDaemons".to_string()),
+        ("LaunchAgents", "/Library/LaunchAgents".to_string()),
+        ("사용자 LaunchAgents", format!("/Users/{user}/Library/LaunchAgents")),
+    ] {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(stem) = name.strip_suffix(".plist") {
+                out.push(format!("{label}: {stem}"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Chromium 계열 브라우저의 확장 (프로필별 Extensions/<ID>/<버전>/manifest.json)
+fn browser_extensions(user: &str) -> Vec<String> {
+    let base = format!("/Users/{user}/Library/Application Support");
+    let mut out = Vec::new();
+    for (browser, dir) in [("Chrome", "Google/Chrome"), ("Edge", "Microsoft Edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Whale", "Naver/Whale")] {
+        let Ok(profiles) = std::fs::read_dir(format!("{base}/{dir}")) else { continue };
+        for profile in profiles.flatten() {
+            let Ok(exts) = std::fs::read_dir(profile.path().join("Extensions")) else { continue };
+            for ext in exts.flatten() {
+                let id = ext.file_name().to_string_lossy().into_owned();
+                let Some(version_dir) = std::fs::read_dir(ext.path()).ok().and_then(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).max()) else { continue };
+                let name = extension_name(&version_dir).unwrap_or_else(|| "(이름 확인 불가)".into());
+                out.push(format!("{browser}: {name} ({id})"));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// manifest.json 의 name. `__MSG_키__` 형태면 기본 로캘의 messages.json 에서 찾는다.
+fn extension_name(dir: &std::path::Path) -> Option<String> {
+    let read = |p: std::path::PathBuf| -> Option<serde_json::Value> {
+        let bytes = std::fs::read(p).ok()?;
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+    };
+    let manifest = read(dir.join("manifest.json"))?;
+    let name = manifest.get("name")?.as_str()?.to_string();
+    let Some(key) = name.strip_prefix("__MSG_").and_then(|k| k.strip_suffix("__")) else { return Some(name) };
+    let locale = manifest.get("default_locale").and_then(|v| v.as_str()).unwrap_or("en");
+    let messages = read(dir.join("_locales").join(locale).join("messages.json"))?;
+    let messages = messages.as_object()?;
+    // 키는 대소문자를 구분하지 않는다
+    messages.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| v.get("message")?.as_str().map(str::to_string))
+}
+
+/// 설치된 앱의 버전. 이름은 `installed_apps` 와 같은 표기(하위 폴더의 앱은 "폴더/앱")를 쓴다.
+fn app_versions(user: &str) -> Vec<AppVersion> {
+    let mut out = Vec::new();
+    for name in installed_apps(user) {
+        for root in ["/Applications".to_string(), format!("/Users/{user}/Applications")] {
+            let plist = format!("{root}/{name}.app/Contents/Info");
+            if !std::path::Path::new(&format!("{plist}.plist")).is_file() {
+                continue;
+            }
+            let version = run_out("defaults", &["read", &plist, "CFBundleShortVersionString"]);
+            if !version.is_empty() {
+                out.push(AppVersion { name: name.clone(), version });
+            }
+            break;
+        }
+    }
+    out
+}
+
 fn installed_apps(user: &str) -> Vec<String> {
     let mut roots = vec!["/Applications".to_string()];
     if !user.is_empty() {

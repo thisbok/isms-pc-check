@@ -51,23 +51,6 @@ fn load_config(app: &AppHandle) -> Result<Config, String> {
     }
 }
 
-/// 보안 담당자에게 받은 판정 기준 파일을 불러온다. 취소하면 false.
-#[tauri::command]
-async fn import_config(app: AppHandle) -> Result<bool, String> {
-    let Some(picked) = app.dialog().file().add_filter("판정 기준 파일", &["toml"]).blocking_pick_file() else {
-        return Ok(false);
-    };
-    let src = picked.into_path().map_err(|e| e.to_string())?;
-    // 형식이 올바른 파일만 받는다
-    Config::load(Some(&src)).map_err(|e| format!("{e:#}"))?;
-    let dest = imported_config_path(&app)?;
-    if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::copy(&src, &dest).map_err(|e| format!("판정 기준 파일을 저장할 수 없습니다: {e}"))?;
-    Ok(true)
-}
-
 #[derive(Serialize)]
 struct DiagnoseResult {
     diagnosis: Diagnosis,
@@ -84,6 +67,46 @@ fn result_of(cfg: &Config, diagnosis: Diagnosis, remediations: Vec<RemediationRe
         diagnosis,
         remediations,
     }
+}
+
+#[derive(Serialize)]
+struct Imported {
+    /// 이미 진단한 결과가 있으면 새 기준으로 바로 다시 판정한 결과
+    result: Option<DiagnoseResult>,
+}
+
+/// 보안 담당자에게 받은 판정 기준 파일을 불러온다. 취소하면 None.
+/// 진단한 결과가 있으면 PC 를 다시 조회하지 않고 가지고 있는 조회값을 새 기준·비인가 목록으로 바로 다시 판정한다.
+#[tauri::command]
+async fn import_config(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Imported>, String> {
+    let Some(picked) = app.dialog().file().add_filter("판정 기준 파일", &["toml"]).blocking_pick_file() else {
+        return Ok(None);
+    };
+    let src = picked.into_path().map_err(|e| e.to_string())?;
+    // 형식이 올바른 파일만 받는다
+    Config::load(Some(&src)).map_err(|e| format!("{e:#}"))?;
+    let dest = imported_config_path(&app)?;
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&src, &dest).map_err(|e| format!("판정 기준 파일을 저장할 수 없습니다: {e}"))?;
+
+    let cfg = load_config(&app)?;
+    let rejudged = {
+        let mut slot = state.diagnosis.lock().unwrap();
+        match slot.as_mut() {
+            Some(diag) => {
+                let today = chrono::Local::now().date_naive();
+                if let Some(items) = checks::evaluate(&diag.device.os_family, &diag.facts, &cfg.policy, &cfg.software, today) {
+                    diag.items = items;
+                }
+                Some(diag.clone())
+            }
+            None => None,
+        }
+    };
+    let done = state.remediations.lock().unwrap().clone();
+    Ok(Some(Imported { result: rejudged.map(|d| result_of(&cfg, d, done)) }))
 }
 
 #[tauri::command]

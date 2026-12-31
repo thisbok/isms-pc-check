@@ -189,7 +189,14 @@ $('fixGo').addEventListener('click', runFix);
 $('fixCancel').addEventListener('click', () => { $('fixConfirm').hidden = true; });
 $('importConfig').addEventListener('click', async () => {
   try {
-    if (await invoke('import_config')) $('importMsg').textContent = '판정 기준을 불러왔습니다. 진단을 다시 실행하면 새 기준이 적용됩니다.';
+    const imported = await invoke('import_config');
+    if (!imported) return; // 선택 창에서 취소
+    if (imported.result) {
+      render(imported.result); // 조회해 둔 값을 새 기준으로 바로 다시 판정한 결과
+      $('importMsg').textContent = '판정 기준을 불러와 현재 진단 결과에 바로 적용했습니다. 이미 저장한 파일이 있으면 다시 저장해 주세요.';
+    } else {
+      $('importMsg').textContent = '판정 기준을 불러왔습니다. 진단을 시작하면 새 기준이 적용됩니다.';
+    }
   } catch (e) {
     $('importMsg').textContent = '불러오지 못했습니다: ' + e;
   }
