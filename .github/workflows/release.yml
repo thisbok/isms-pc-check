@@ -1,4 +1,4 @@
-# ISMS PC Check 배포본 빌드 (macOS 유니버설 + Windows)
+# ISMS PC Check 배포본 빌드 (macOS 유니버설 + Windows). v* 태그를 푸시하면 GitHub 릴리스까지 만든다.
 #
 # 저장소 설정 > Secrets and variables > Actions
 #   Variables
@@ -112,3 +112,29 @@ jobs:
           name: isms-pc-check-${{ runner.os }}
           path: out/
           if-no-files-found: error
+
+  # v* 태그를 푸시하면 두 OS 의 빌드 결과를 GitHub 릴리스로 올린다.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: 릴리스 생성
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir upload
+          # 콘솔판은 OS 가 드러나게 이름을 바꾼다 (확장자 없는 macOS 실행 파일과 구분)
+          for b in isms-client isms-admin; do
+            cp "dist/isms-pc-check-macOS/$b" "upload/$b-macos-universal"
+            cp "dist/isms-pc-check-Windows/$b.exe" "upload/$b-windows-x64.exe"
+          done
+          cp dist/isms-pc-check-macOS/*.dmg dist/isms-pc-check-Windows/*-setup.exe upload/
+          (cd upload && sha256sum * > SHA256SUMS.txt)
+          ls -la upload
+          gh release create "$GITHUB_REF_NAME" upload/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
